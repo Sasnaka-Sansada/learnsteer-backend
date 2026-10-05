@@ -391,3 +391,45 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 
 	return token, &user, nil
 }
+
+
+
+type UpdateProfileDTO struct {
+	FirstName      string `json:"first_name"`
+	LastName       string `json:"last_name"`
+	Phone          string `json:"phone"`
+	WhatsappNumber string `json:"whatsapp_number"`
+	School         string `json:"school"`
+	District       string `json:"district"`
+	Stream         string `json:"stream"`
+	Medium         string `json:"medium"`
+	ExamYear       int    `json:"exam_year"`
+	ALBatch        string `json:"al_batch"`
+	ALAttempt      string `json:"al_attempt"`
+}
+
+func (s *Service) UpdateProfile(userID uint, dto UpdateProfileDTO) (*User, error) {
+	var user User
+	if err := s.db.First(&user, userID).Error; err != nil {
+		return nil, errors.New("user not found")
+	}
+
+	if dto.FirstName != "" { user.FirstName = dto.FirstName }
+	if dto.LastName != "" { user.LastName = dto.LastName }
+	if dto.Phone != "" { user.WhatsappNumber = dto.Phone }
+	if dto.WhatsappNumber != "" { user.WhatsappNumber = dto.WhatsappNumber }
+	if dto.School != "" { user.School = dto.School }
+	if dto.District != "" { user.District = dto.District }
+	if dto.Stream != "" { user.Stream = dto.Stream }
+	if dto.Medium != "" { user.Medium = dto.Medium }
+	if dto.ExamYear != 0 { user.ExamYear = dto.ExamYear }
+	if dto.ALBatch != "" { user.ALBatch = dto.ALBatch }
+	if dto.ALAttempt != "" { user.ALAttempt = dto.ALAttempt }
+
+	if err := s.db.Save(&user).Error; err != nil {
+		return nil, err
+	}
+
+	return &user, nil
+}
+

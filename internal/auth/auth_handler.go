@@ -70,6 +70,8 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		authGroup.POST("/check-nic", h.CheckNIC)
 		authGroup.POST("/verify-password", h.VerifyPassword)
 		authGroup.GET("/profile/:nic", h.GetProfile)
+		authGroup.PUT("/profile", h.UpdateProfile)
+		authGroup.POST("/profile", h.UpdateProfile)
 		// The React app calls this to trade the ticket for a JWT
 		authGroup.POST("/exchange", h.ExchangeSSOTicket)
 	}
@@ -477,6 +479,95 @@ func (h *Handler) ExchangeSSOTicket(c *gin.Context) {
 		"user": gin.H{
 			"nic":  user.NIC,
 			"role": user.Role,
+		},
+	})
+}
+
+func (h *Handler) UpdateProfile(c *gin.Context) {
+	var tokenString string
+	authHeader := c.GetHeader("Authorization")
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		tokenString = strings.TrimPrefix(authHeader, "Bearer ")
+	} else {
+		cookie, err := c.Cookie("session_token")
+		if err == nil {
+			tokenString = cookie
+		}
+	}
+
+	if tokenString == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	secret := os.Getenv("JWT_SECRET")
+	token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return []byte(secret), nil
+	})
+
+	if err != nil || !token.Valid {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	subVal, ok := claims["sub"]
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized subject"})
+		return
+	}
+
+	userIDFloat, ok := subVal.(float64)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid user ID"})
+		return
+	}
+
+	var dto UpdateProfileDTO
+	if err := c.ShouldBindJSON(&dto); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid payload: " + err.Error()})
+		return
+	}
+
+	updatedUser, err := h.service.UpdateProfile(uint(userIDFloat), dto)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	name := strings.TrimSpace(updatedUser.FirstName + " " + updatedUser.LastName)
+	if name == "" {
+		name = updatedUser.Email
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Profile updated successfully",
+		"user": gin.H{
+			"id":              updatedUser.ID,
+			"email":           updatedUser.Email,
+			"first_name":      updatedUser.FirstName,
+			"last_name":       updatedUser.LastName,
+			"name":            name,
+			"phone":           updatedUser.WhatsappNumber,
+			"whatsapp_number": updatedUser.WhatsappNumber,
+			"role":            updatedUser.Role,
+			"picture":         updatedUser.Picture,
+			"nic":             updatedUser.NIC,
+			"exam_year":       updatedUser.ExamYear,
+			"stream":          updatedUser.Stream,
+			"district":        updatedUser.District,
+			"school":          updatedUser.School,
+			"medium":          updatedUser.Medium,
+			"al_batch":        updatedUser.ALBatch,
+			"al_attempt":      updatedUser.ALAttempt,
 		},
 	})
 }
