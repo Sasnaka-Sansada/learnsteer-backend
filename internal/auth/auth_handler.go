@@ -90,17 +90,21 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 
 // RegisterRequest defines the JSON payload for user registration
 type RegisterRequest struct {
+	// Flexible fields for simple frontend apps
+	Name  string `json:"name"`
+	Phone string `json:"phone"`
+
 	// Identity & Security
 	Email     string `json:"email" binding:"required,email"`
 	Password  string `json:"password" binding:"required,min=6"`
-	FirstName string `json:"first_name" binding:"required"`
-	LastName  string `json:"last_name" binding:"required"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
 
-	// New Demographic Data (Required for Impact Analytics)
-	ExamYear int    `json:"exam_year" binding:"required"` // e.g., 2025
-	Stream   string `json:"stream" binding:"required"`    // e.g., "Physical Science"
-	District string `json:"district" binding:"required"`  // e.g., "Gampaha"
-	School   string `json:"school" binding:"required"`    // e.g., "Royal College"
+	// Demographic Data (Optional)
+	ExamYear int    `json:"exam_year"` // e.g., 2025
+	Stream   string `json:"stream"`    // e.g., "Physical Science"
+	District string `json:"district"`  // e.g., "Gampaha"
+	School   string `json:"school"`    // e.g., "Royal College"
 }
 
 // LoginRequest defines the JSON payload for user login
@@ -119,8 +123,19 @@ func (h *Handler) Register(c *gin.Context) {
 		return
 	}
 
+	// Derive FirstName/LastName from Name if not directly provided
+	if req.FirstName == "" && req.Name != "" {
+		parts := strings.SplitN(strings.TrimSpace(req.Name), " ", 2)
+		req.FirstName = parts[0]
+		if len(parts) > 1 {
+			req.LastName = parts[1]
+		}
+	}
+	if req.FirstName == "" {
+		req.FirstName = req.Email
+	}
+
 	// 2. Map Request JSON to Service DTO
-	// This separates the API layer from the Domain layer
 	dto := RegisterDTO{
 		Email:     req.Email,
 		Password:  req.Password,
@@ -130,11 +145,11 @@ func (h *Handler) Register(c *gin.Context) {
 		Stream:    req.Stream,
 		District:  req.District,
 		School:    req.School,
+		Phone:     req.Phone,
 	}
 
 	// 3. Call Service Logic
 	if err := h.service.Register(dto); err != nil {
-		// In a real app, check if error is "email exists" vs "db error" for better status codes
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -155,10 +170,12 @@ func (h *Handler) Login(c *gin.Context) {
 	// 2. Call Service to get Token
 	token, err := h.service.Login(req.Email, req.Password)
 	if err != nil {
-		// We return 401 Unauthorized for login failures
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email or password"})
 		return
 	}
+
+	// Set HTTP-only session cookie for frontend cookie-based authentication
+	c.SetCookie("session_token", token, 86400, "/", "", false, true)
 
 	// 3. Return Token
 	c.JSON(http.StatusOK, gin.H{
@@ -258,7 +275,28 @@ func (h *Handler) Me(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, user)
+	name := strings.TrimSpace(user.FirstName + " " + user.LastName)
+	if name == "" {
+		name = user.Email
+	}
+	phone := user.WhatsappNumber
+
+	c.JSON(http.StatusOK, gin.H{
+		"id":              user.ID,
+		"email":           user.Email,
+		"first_name":      user.FirstName,
+		"last_name":       user.LastName,
+		"name":            name,
+		"phone":           phone,
+		"whatsapp_number": user.WhatsappNumber,
+		"role":            user.Role,
+		"picture":         user.Picture,
+		"nic":             user.NIC,
+		"exam_year":       user.ExamYear,
+		"stream":          user.Stream,
+		"district":        user.District,
+		"school":          user.School,
+	})
 }
 
 // CheckNIC responds to the frontend with success and exists boolean

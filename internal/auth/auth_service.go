@@ -35,6 +35,7 @@ type RegisterDTO struct {
 	Stream    string
 	District  string
 	School    string
+	Phone     string
 }
 
 // Register now accepts the DTO object
@@ -51,13 +52,18 @@ func (s *Service) Register(req RegisterDTO) error {
 		return err
 	}
 
+	// Safe fallback NIC to prevent unique constraint violation on empty strings
+	nic := fmt.Sprintf("reg_%d", time.Now().UnixNano())
+
 	// 3. Create User with ALL new fields
 	user := User{
-		Email:        req.Email,
-		PasswordHash: string(hashed),
-		FirstName:    req.FirstName,
-		LastName:     req.LastName,
-		Role:         "student",
+		Email:          req.Email,
+		PasswordHash:   string(hashed),
+		FirstName:      req.FirstName,
+		LastName:       req.LastName,
+		Role:           "student",
+		WhatsappNumber: req.Phone,
+		NIC:            nic,
 		// New Demographic Data
 		ExamYear: req.ExamYear,
 		Stream:   req.Stream,
