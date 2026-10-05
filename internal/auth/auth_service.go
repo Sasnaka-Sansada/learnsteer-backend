@@ -2,12 +2,12 @@ package auth
 
 import (
 	"context"
-	"errors"
-	"time"
-
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -338,7 +338,7 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 	err = s.db.Where("email = ? OR google_id = ?", email, googleID).First(&user).Error
 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		// Create new user
+		// Create new user with unique NIC for Google OAuth
 		user = User{
 			Email:     email,
 			FirstName: firstName,
@@ -346,9 +346,10 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 			Role:      "student",
 			Picture:   picture,
 			GoogleID:  googleID,
+			NIC:       fmt.Sprintf("google_%s", googleID),
 		}
 		if err := s.db.Create(&user).Error; err != nil {
-			return "", nil, errors.New("failed to create user account")
+			return "", nil, errors.New("failed to create user account: " + err.Error())
 		}
 	} else if err != nil {
 		return "", nil, err

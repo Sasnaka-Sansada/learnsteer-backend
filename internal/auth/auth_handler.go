@@ -2,9 +2,13 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"gorm.io/gorm"
 )
@@ -60,6 +64,8 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		authGroup.POST("/register", h.Register)
 		authGroup.POST("/login", h.Login)
 		authGroup.POST("/google", h.GoogleAuth)
+		authGroup.POST("/logout", h.Logout)
+		authGroup.GET("/me", h.Me)
 		authGroup.POST("/webhook/google-sheets", h.HandleGoogleSheetWebhook)
 		authGroup.POST("/check-nic", h.CheckNIC)
 		authGroup.POST("/verify-password", h.VerifyPassword)
@@ -67,6 +73,10 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		// The React app calls this to trade the ticket for a JWT
 		authGroup.POST("/exchange", h.ExchangeSSOTicket)
 	}
+
+	// Session routes for root group compatibility (/api/me and /api/auth/logout)
+	r.GET("/me", h.Me)
+	r.POST("/logout", h.Logout)
 
 	// The B2B Server-to-Server Group
 	b2bGroup := r.Group("/b2b")
@@ -175,11 +185,80 @@ func (h *Handler) GoogleAuth(c *gin.Context) {
 		return
 	}
 
+	// Set HTTP-only session cookie for frontend cookie-based authentication
+	c.SetCookie("session_token", token, 86400, "/", "", false, true)
+
 	c.JSON(http.StatusOK, gin.H{
 		"token": token,
 		"type":  "Bearer",
 		"user":  user,
 	})
+}
+
+// Logout clears the HTTP-only session cookie
+func (h *Handler) Logout(c *gin.Context) {
+	c.SetCookie("session_token", "", -1, "/", "", false, true)
+	c.JSON(http.StatusOK, gin.H{"message": "Logged out successfully"})
+}
+
+// Me fetches the active authenticated user profile from Bearer header or session_token cookie
+func (h *Handler) Me(c *gin.Context) {
+	var tokenString string
+
+	// 1. Try Authorization header
+	authHeader := c.GetHeader("Authorization")
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		tokenString = strings.TrimPrefix(authHeader, "Bearer ")
+	} else {
+		// 2. Try session_token cookie
+		cookie, err := c.Cookie("session_token")
+		if err == nil {
+			tokenString = cookie
+		}
+	}
+
+	if tokenString == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	secret := os.Getenv("JWT_SECRET")
+	if secret == "" {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "JWT_SECRET not configured"})
+		return
+	}
+
+	token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return []byte(secret), nil
+	})
+
+	if err != nil || !token.Valid {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	subVal, ok := claims["sub"]
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	var user User
+	if err := h.service.db.First(&user, subVal).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "User profile not found"})
+		return
+	}
+
+	c.JSON(http.StatusOK, user)
 }
 
 // CheckNIC responds to the frontend with success and exists boolean

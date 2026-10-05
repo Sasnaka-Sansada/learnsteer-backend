@@ -10,21 +10,22 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware" // Update to your module path
-	"gorm.io/driver/sqlite"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
 // setupSSOTestEnv initializes the DB, seeds a user, and wires the router
 func setupSSOTestEnv() (*gin.Engine, *gorm.DB) {
-	db, err := gorm.Open(sqlite.Open("test_sso.db"), &gorm.Config{})
-	if err == nil && db != nil {
-		db.AutoMigrate(&User{}, &SSOTicket{})
-		db.Create(&User{
-			NIC:          "200112345678",
-			Role:         "student",
-			PasswordHash: "dummy_hash",
-		})
+	db, err := gorm.Open(sqlite.Open("file:sso_test?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil || db == nil {
+		panic("Failed to open sqlite database for sso test")
 	}
+	db.AutoMigrate(&User{}, &SSOTicket{})
+	db.Create(&User{
+		NIC:          "200112345678",
+		Role:         "student",
+		PasswordHash: "dummy_hash",
+	})
 
 	service := NewService(db)
 	handler := NewHandler(service)
