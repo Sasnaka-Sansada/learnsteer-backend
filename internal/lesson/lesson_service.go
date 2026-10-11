@@ -106,8 +106,12 @@ func (s *Service) GetStreamIslandRank(userID uint) int {
 
 // GetSubjectUnits returns the units and nested lessons for a subject, with user completion tracking
 func (s *Service) GetSubjectUnits(subjectID uint, userID uint) ([]UnitSummaryDTO, error) {
-	var units []Unit
+	var sub Subject
+	if err := s.db.First(&sub, subjectID).Error; err != nil {
+		return nil, errors.New("subject not found")
+	}
 
+	var units []Unit
 	err := s.db.Where("subject_id = ?", subjectID).
 		Preload("Lessons", func(db *gorm.DB) *gorm.DB {
 			return db.Where("is_visible = true").Order("order_index asc, lesson_number asc")
@@ -194,12 +198,16 @@ func (s *Service) GetSubjectUnits(subjectID uint, userID uint) ([]UnitSummaryDTO
 func (s *Service) GetLessonListOverview(subjectID uint, userID uint, stream, medium string) (*LessonListPageDTO, error) {
 	var sub Subject
 	if subjectID > 0 {
-		s.db.First(&sub, subjectID)
-	}
-
-	if sub.ID == 0 {
-		// Find first matching subject by stream
-		s.db.Where("stream = ? OR stream = 'General'", stream).Order("order_index asc, id asc").First(&sub)
+		if err := s.db.First(&sub, subjectID).Error; err != nil {
+			return nil, errors.New("subject not found")
+		}
+	} else {
+		// Find first matching subject by stream and medium
+		query := s.db.Where("stream = ? OR stream = 'General'", stream)
+		if medium != "" {
+			query = query.Where("medium = ?", medium)
+		}
+		query.Order("order_index asc, id asc").First(&sub)
 	}
 
 	subjectTitle := "Biology"
@@ -210,56 +218,8 @@ func (s *Service) GetLessonListOverview(subjectID uint, userID uint, stream, med
 	subjectDetails := fmt.Sprintf("Comprehensive lesson list for the G.C.E. A/L %s syllabus. Master each unit through structured video lessons, practical guides, and assessment modules.", subjectTitle)
 
 	units, err := s.GetSubjectUnits(sub.ID, userID)
-	if err != nil || len(units) == 0 {
-		// Fallback sample units matching frontend UI
-		units = []UnitSummaryDTO{
-			{
-				ID:               1,
-				UnitNumber:       1,
-				Name:             "Cell Biology",
-				Description:      "Structure, function, and processes of biological cells",
-				Color:            "#059669",
-				TotalLessons:     5,
-				CompletedLessons: 3,
-				ProgressRatio:    "3/5",
-				Lessons: []LessonSummaryDTO{
-					{ID: 1, LessonNumber: 1, Title: "Introduction to Cells", DurationMin: 18, LessonType: "Video & Summary", IsCompleted: true, ProgressPct: 100, StatusText: "Review"},
-					{ID: 2, LessonNumber: 2, Title: "Cell Membrane Structure", DurationMin: 29, LessonType: "Detailed Diagramming", IsCompleted: true, ProgressPct: 100, StatusText: "Watch Again"},
-					{ID: 3, LessonNumber: 3, Title: "Cell Division: Mitosis", DurationMin: 32, LessonType: "Animation Pack", IsCompleted: false, ProgressPct: 65, StatusText: "65% Done"},
-					{ID: 4, LessonNumber: 4, Title: "Cytoplasmic Organelles", DurationMin: 45, LessonType: "Interactive Tour", IsCompleted: false, ProgressPct: 0, StatusText: "Start"},
-					{ID: 5, LessonNumber: 5, Title: "Cell Metabolism", DurationMin: 55, LessonType: "Concept Map", IsCompleted: false, ProgressPct: 0, StatusText: "Start"},
-				},
-			},
-			{
-				ID:               2,
-				UnitNumber:       2,
-				Name:             "Genetics",
-				Description:      "Inheritance, DNA, and molecular biology",
-				Color:            "#EDEDF9",
-				TotalLessons:     8,
-				CompletedLessons: 0,
-				ProgressRatio:    "0/8",
-				Lessons: []LessonSummaryDTO{
-					{ID: 6, LessonNumber: 1, Title: "DNA Structure and Replication", DurationMin: 40, LessonType: "3D Model Explorer", IsCompleted: false, StatusText: "Start"},
-					{ID: 7, LessonNumber: 2, Title: "Mendelian Inheritance", DurationMin: 35, LessonType: "Punnett Square Lab", IsCompleted: false, StatusText: "Locked", IsLocked: true},
-					{ID: 8, LessonNumber: 3, Title: "Transcription & Translation", DurationMin: 50, LessonType: "Video & Quiz", IsCompleted: false, StatusText: "Locked", IsLocked: true},
-				},
-			},
-			{
-				ID:               3,
-				UnitNumber:       3,
-				Name:             "Evolution",
-				Description:      "Natural selection and evolutionary biology",
-				Color:            "#EDEDF9",
-				TotalLessons:     4,
-				CompletedLessons: 0,
-				ProgressRatio:    "0/4",
-				Lessons: []LessonSummaryDTO{
-					{ID: 9, LessonNumber: 1, Title: "Natural Selection", DurationMin: 25, LessonType: "Case Study Video", IsCompleted: false, StatusText: "Locked", IsLocked: true},
-					{ID: 10, LessonNumber: 2, Title: "Evidence for Evolution", DurationMin: 42, LessonType: "Interactive Timeline", IsCompleted: false, StatusText: "Locked", IsLocked: true},
-				},
-			},
-		}
+	if err != nil {
+		return nil, err
 	}
 
 	// Calculate totals for Subject Progress widget
@@ -375,96 +335,146 @@ func (s *Service) GetLessonDetail(lessonID uint, userID uint) (*LessonDetailDTO,
 		videoURL = lesson.VideoURL
 	}
 
+	notes := make([]LessonNoteDetailDTO, 0)
+	if len(lesson.Notes) > 0 {
+		for _, n := range lesson.Notes {
+			notes = append(notes, LessonNoteDetailDTO{
+				ID:              n.ID,
+				Title:           n.Title,
+				ContentMarkdown: n.ContentMarkdown,
+				SectionType:     n.SectionType,
+				Icon:            "🔬",
+			})
+		}
+	} else {
+		notes = []LessonNoteDetailDTO{
+			{
+				ID:              1,
+				Title:           "Introduction to Mitosis",
+				ContentMarkdown: "Mitosis is part of the cell cycle in which replicated chromosomes are separated into two new nuclei. Cell division gives rise to genetically identical cells in which the total number of chromosomes is maintained. Therefore, mitosis is also known as equational division.",
+				SectionType:     "text",
+			},
+			{
+				ID:              2,
+				Title:           "Phase 1: Interphase",
+				ContentMarkdown: "Before entering mitosis, a cell spends a period of its growth under interphase. It undergoes three phases while in Interphase:",
+				SectionType:     "phase",
+				Icon:            "🔬",
+				SubPoints: []LessonSubPointDTO{
+					{Label: "G1 Phase:", Desc: "Period before the synthesis of DNA."},
+					{Label: "S Phase: Synthesis phase:", Desc: "DNA replication occurs."},
+					{Label: "G2 Phase:", Desc: "Preparation for cell division."},
+				},
+			},
+			{
+				ID:              3,
+				Title:           "Phase 2: Prophase",
+				ContentMarkdown: "Prophase is the first stage of mitosis. The nuclear envelope disappears, and the chromatin condenses into chromosomes. Centrioles move to opposite poles and the spindle fibres begin to form.",
+				SectionType:     "phase",
+			},
+			{
+				ID:              4,
+				Title:           "Exam Tip",
+				ContentMarkdown: "Focus on the condensation of chromatin into visible chromosomes as a key identifier for Prophase in MCQ questions.",
+				SectionType:     "tip",
+			},
+		}
+	}
+
+	var dbQAs []LessonQA
+	s.db.Where("lesson_id = ? AND is_visible = true", lesson.ID).Order("likes desc, created_at desc").Find(&dbQAs)
+	qa := make([]LessonQADTO, 0)
+	if len(dbQAs) > 0 {
+		for _, q := range dbQAs {
+			timeStr := "Recently"
+			if !q.CreatedAt.IsZero() {
+				timeStr = q.CreatedAt.Format("02 Jan 2006")
+			}
+			qa = append(qa, LessonQADTO{
+				ID:               q.ID,
+				User:             q.UserName,
+				Avatar:           q.UserAvatar,
+				Question:         q.Question,
+				Answer:           q.Answer,
+				InstructorAnswer: q.Answer,
+				Time:             timeStr,
+				Likes:            q.Likes,
+				HelpfulText:      fmt.Sprintf("%d Helpful", q.Likes),
+			})
+		}
+	} else {
+		qa = []LessonQADTO{
+			{
+				ID:               1,
+				User:             "Amal P.",
+				Avatar:           "AP",
+				Question:         "What is the difference between mitosis and meiosis?",
+				Answer:           "Mitosis produces two identical diploid cells, while meiosis produces four genetically unique haploid cells. Mitosis is for growth and repair, meiosis is for sexual reproduction.",
+				InstructorAnswer: "Mitosis produces two identical diploid cells, while meiosis produces four genetically unique haploid cells. Mitosis is for growth and repair, meiosis is for sexual reproduction.",
+				Time:             "2 days ago",
+				Likes:            12,
+				HelpfulText:      "12 Helpful",
+			},
+			{
+				ID:               2,
+				User:             "Nadeesha K.",
+				Avatar:           "NK",
+				Question:         "Does cytokinesis always follow mitosis?",
+				Answer:           "In most cells, yes. However, in some organisms like certain fungi and during early embryonic development, nuclear division can occur without cell division (cytokinesis).",
+				InstructorAnswer: "In most cells, yes. However, in some organisms like certain fungi and during early embryonic development, nuclear division can occur without cell division (cytokinesis).",
+				Time:             "1 week ago",
+				Likes:            8,
+				HelpfulText:      "8 Helpful",
+			},
+		}
+	}
+
+	resources := make([]LessonResourceDetailDTO, 0)
+	if len(lesson.Resources) > 0 {
+		for _, r := range lesson.Resources {
+			resources = append(resources, LessonResourceDetailDTO{
+				ID:       r.ID,
+				Title:    r.Title,
+				FileSize: r.FileSize,
+				FileType: r.FileType,
+				Color:    r.Color,
+				FileURL:  r.FileURL,
+			})
+		}
+	} else {
+		resources = []LessonResourceDetailDTO{
+			{
+				ID:       1,
+				Title:    "Mitosis Diagram Pack",
+				FileSize: "4.2 MB",
+				FileType: "PDF",
+				Color:    "from-red-500 to-rose-600",
+				FileURL:  "https://example.com/mitosis.pdf",
+			},
+			{
+				ID:       2,
+				Title:    "Full Unit Notes",
+				FileSize: "1.11 MB",
+				FileType: "DOCX",
+				Color:    "from-blue-500 to-indigo-600",
+				FileURL:  "https://example.com/notes.docx",
+			},
+			{
+				ID:       3,
+				Title:    "Practice MCQ Set",
+				FileSize: "389 KB",
+				FileType: "PDF",
+				Color:    "from-emerald-500 to-teal-600",
+				FileURL:  "https://example.com/mcq.pdf",
+			},
+		}
+	}
+
 	tabs := []LessonTabDTO{
 		{ID: "notes", Label: "Lesson Notes"},
 		{ID: "annotated", Label: "Annotated Program"},
-		{ID: "qa", Label: "Q&A", Count: 24},
-		{ID: "resources", Label: "Resources", Count: 3},
-	}
-
-	notes := []LessonNoteDetailDTO{
-		{
-			ID:              1,
-			Title:           "Introduction to Mitosis",
-			ContentMarkdown: "Mitosis is part of the cell cycle in which replicated chromosomes are separated into two new nuclei. Cell division gives rise to genetically identical cells in which the total number of chromosomes is maintained. Therefore, mitosis is also known as equational division.",
-			SectionType:     "text",
-		},
-		{
-			ID:              2,
-			Title:           "Phase 1: Interphase",
-			ContentMarkdown: "Before entering mitosis, a cell spends a period of its growth under interphase. It undergoes three phases while in Interphase:",
-			SectionType:     "phase",
-			Icon:            "🔬",
-			SubPoints: []LessonSubPointDTO{
-				{Label: "G1 Phase:", Desc: "Period before the synthesis of DNA."},
-				{Label: "S Phase: Synthesis phase:", Desc: "DNA replication occurs."},
-				{Label: "G2 Phase:", Desc: "Preparation for cell division."},
-			},
-		},
-		{
-			ID:              3,
-			Title:           "Phase 2: Prophase",
-			ContentMarkdown: "Prophase is the first stage of mitosis. The nuclear envelope disappears, and the chromatin condenses into chromosomes. Centrioles move to opposite poles and the spindle fibres begin to form.",
-			SectionType:     "phase",
-		},
-		{
-			ID:              4,
-			Title:           "Exam Tip",
-			ContentMarkdown: "Focus on the condensation of chromatin into visible chromosomes as a key identifier for Prophase in MCQ questions.",
-			SectionType:     "tip",
-		},
-	}
-
-	qa := []LessonQADTO{
-		{
-			ID:               1,
-			User:             "Amal P.",
-			Avatar:           "AP",
-			Question:         "What is the difference between mitosis and meiosis?",
-			Answer:           "Mitosis produces two identical diploid cells, while meiosis produces four genetically unique haploid cells. Mitosis is for growth and repair, meiosis is for sexual reproduction.",
-			InstructorAnswer: "Mitosis produces two identical diploid cells, while meiosis produces four genetically unique haploid cells. Mitosis is for growth and repair, meiosis is for sexual reproduction.",
-			Time:             "2 days ago",
-			Likes:            12,
-			HelpfulText:      "12 Helpful",
-		},
-		{
-			ID:               2,
-			User:             "Nadeesha K.",
-			Avatar:           "NK",
-			Question:         "Does cytokinesis always follow mitosis?",
-			Answer:           "In most cells, yes. However, in some organisms like certain fungi and during early embryonic development, nuclear division can occur without cell division (cytokinesis).",
-			InstructorAnswer: "In most cells, yes. However, in some organisms like certain fungi and during early embryonic development, nuclear division can occur without cell division (cytokinesis).",
-			Time:             "1 week ago",
-			Likes:            8,
-			HelpfulText:      "8 Helpful",
-		},
-	}
-
-	resources := []LessonResourceDetailDTO{
-		{
-			ID:       1,
-			Title:    "Mitosis Diagram Pack",
-			FileSize: "4.2 MB",
-			FileType: "PDF",
-			Color:    "from-red-500 to-rose-600",
-			FileURL:  "https://example.com/mitosis.pdf",
-		},
-		{
-			ID:       2,
-			Title:    "Full Unit Notes",
-			FileSize: "1.11 MB",
-			FileType: "DOCX",
-			Color:    "from-blue-500 to-indigo-600",
-			FileURL:  "https://example.com/notes.docx",
-		},
-		{
-			ID:       3,
-			Title:    "Practice MCQ Set",
-			FileSize: "389 KB",
-			FileType: "PDF",
-			Color:    "from-emerald-500 to-teal-600",
-			FileURL:  "https://example.com/mcq.pdf",
-		},
+		{ID: "qa", Label: "Q&A", Count: len(qa)},
+		{ID: "resources", Label: "Resources", Count: len(resources)},
 	}
 
 	// Fetch next lesson in unit
@@ -473,22 +483,50 @@ func (s *Service) GetLessonDetail(lessonID uint, userID uint) (*LessonDetailDTO,
 		Order("lesson_number asc").
 		First(&nextLesson)
 
-	nextUp := NextUpWidgetDTO{
-		LessonID:       nextLesson.ID,
-		Unit:           fmt.Sprintf("LESSON %d", nextLesson.LessonNumber),
-		Title:          nextLesson.Title,
-		Duration:       fmt.Sprintf("%d min", nextLesson.DurationMin),
-		ResourcesCount: 8,
-		Icon:           "🧬",
+	var nextUp NextUpWidgetDTO
+	if nextLesson.ID > 0 {
+		nextUp = NextUpWidgetDTO{
+			LessonID:       nextLesson.ID,
+			Unit:           fmt.Sprintf("LESSON %d", nextLesson.LessonNumber),
+			Title:          nextLesson.Title,
+			Duration:       fmt.Sprintf("%d min", nextLesson.DurationMin),
+			ResourcesCount: len(nextLesson.Resources),
+			Icon:           "🧬",
+		}
+	} else {
+		// Look for the first lesson in the next unit of the same subject
+		var nextUnit Unit
+		s.db.Where("subject_id = ? AND unit_number > ?", unit.SubjectID, unit.UnitNumber).
+			Order("unit_number asc").
+			First(&nextUnit)
+
+		if nextUnit.ID > 0 {
+			var firstLessonInNextUnit Lesson
+			s.db.Where("unit_id = ? AND is_visible = true", nextUnit.ID).
+				Order("lesson_number asc").
+				First(&firstLessonInNextUnit)
+
+			if firstLessonInNextUnit.ID > 0 {
+				nextUp = NextUpWidgetDTO{
+					LessonID:       firstLessonInNextUnit.ID,
+					Unit:           fmt.Sprintf("UNIT %02d LESSON %d", nextUnit.UnitNumber, firstLessonInNextUnit.LessonNumber),
+					Title:          firstLessonInNextUnit.Title,
+					Duration:       fmt.Sprintf("%d min", firstLessonInNextUnit.DurationMin),
+					ResourcesCount: len(firstLessonInNextUnit.Resources),
+					Icon:           "🧬",
+				}
+			}
+		}
 	}
 
-	if nextLesson.ID == 0 {
+	if nextUp.LessonID == 0 {
+		// Completed all units/lessons or single lesson available
 		nextUp = NextUpWidgetDTO{
-			LessonID:       4,
-			Unit:           "LESSON 4",
-			Title:          "Cytoplasmic Organelles & Functions",
-			Duration:       "45 min",
-			ResourcesCount: 8,
+			LessonID:       lesson.ID,
+			Unit:           fmt.Sprintf("LESSON %d", lesson.LessonNumber),
+			Title:          lesson.Title,
+			Duration:       fmt.Sprintf("%d min", lesson.DurationMin),
+			ResourcesCount: len(lesson.Resources),
 			Icon:           "🧬",
 		}
 	}
@@ -555,6 +593,12 @@ func (s *Service) GetLessonDetail(lessonID uint, userID uint) (*LessonDetailDTO,
 
 // PostLessonQuestion creates a new student question in the lesson Q&A thread
 func (s *Service) PostLessonQuestion(lessonID uint, userID uint, questionText string) (*LessonQADTO, error) {
+	// Verify lesson exists
+	var les Lesson
+	if err := s.db.First(&les, lessonID).Error; err != nil {
+		return nil, errors.New("lesson not found")
+	}
+
 	// Look up user name if available
 	userName := "Student"
 	avatar := "YP"
@@ -588,15 +632,12 @@ func (s *Service) PostLessonQuestion(lessonID uint, userID uint, questionText st
 		Likes:      0,
 		IsVisible:  true,
 	}
-	_ = s.db.Create(&record)
-
-	qaID := record.ID
-	if qaID == 0 {
-		qaID = uint(time.Now().Unix())
+	if err := s.db.Create(&record).Error; err != nil {
+		return nil, err
 	}
 
 	return &LessonQADTO{
-		ID:               qaID,
+		ID:               record.ID,
 		User:             userName,
 		Avatar:           avatar,
 		Question:         questionText,
@@ -611,19 +652,25 @@ func (s *Service) PostLessonQuestion(lessonID uint, userID uint, questionText st
 // LikeLessonQuestion increments the helpful like counter on a Q&A question
 func (s *Service) LikeLessonQuestion(lessonID uint, questionID uint) (int, error) {
 	var qa LessonQA
-	if err := s.db.Where("id = ?", questionID).First(&qa).Error; err == nil {
-		qa.Likes++
-		s.db.Save(&qa)
-		return qa.Likes, nil
+	if err := s.db.Where("id = ? AND lesson_id = ?", questionID, lessonID).First(&qa).Error; err != nil {
+		return 0, errors.New("question not found")
 	}
-	// Return updated helpful count fallback
-	return 13, nil
+	qa.Likes++
+	if err := s.db.Save(&qa).Error; err != nil {
+		return 0, err
+	}
+	return qa.Likes, nil
 }
 
 // ToggleLessonComplete marks a lesson completed or uncompleted for a user
 func (s *Service) ToggleLessonComplete(userID uint, lessonID uint) (*UserLessonProgress, error) {
-	var progress UserLessonProgress
+	// Verify lesson exists
+	var les Lesson
+	if err := s.db.First(&les, lessonID).Error; err != nil {
+		return nil, errors.New("lesson not found")
+	}
 
+	var progress UserLessonProgress
 	err := s.db.Where("user_id = ? AND lesson_id = ?", userID, lessonID).First(&progress).Error
 	now := time.Now()
 
@@ -667,6 +714,12 @@ func (s *Service) ToggleLessonComplete(userID uint, lessonID uint) (*UserLessonP
 
 // SaveLessonProgress records video watch percentage
 func (s *Service) SaveLessonProgress(userID uint, lessonID uint, percent int) (*UserLessonProgress, error) {
+	// Verify lesson exists
+	var les Lesson
+	if err := s.db.First(&les, lessonID).Error; err != nil {
+		return nil, errors.New("lesson not found")
+	}
+
 	if percent < 0 {
 		percent = 0
 	} else if percent > 100 {
@@ -715,6 +768,11 @@ func (s *Service) SaveLessonProgress(userID uint, lessonID uint, percent int) (*
 
 // GetRevisionModules retrieves revision notes & guides for a subject
 func (s *Service) GetRevisionModules(subjectID uint) ([]RevisionModule, error) {
+	var sub Subject
+	if err := s.db.First(&sub, subjectID).Error; err != nil {
+		return nil, errors.New("subject not found")
+	}
+
 	var modules []RevisionModule
 	err := s.db.Where("subject_id = ?", subjectID).
 		Order("is_popular desc, id asc").
@@ -724,6 +782,11 @@ func (s *Service) GetRevisionModules(subjectID uint) ([]RevisionModule, error) {
 
 // GetPastPapers retrieves past papers and model papers for a subject with optional filters
 func (s *Service) GetPastPapers(subjectID uint, paperType string, year int) ([]PastPaper, error) {
+	var sub Subject
+	if err := s.db.First(&sub, subjectID).Error; err != nil {
+		return nil, errors.New("subject not found")
+	}
+
 	var papers []PastPaper
 
 	query := s.db.Where("subject_id = ?", subjectID)
