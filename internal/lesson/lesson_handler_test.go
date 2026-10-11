@@ -106,6 +106,19 @@ func setupLessonTestEnv() (*gin.Engine, *gorm.DB, uint, uint, uint) {
 	}
 	db.Create(&pp)
 
+	// Seed Lesson QA
+	qa := LessonQA{
+		LessonID:   les.ID,
+		UserID:     101,
+		UserName:   "Student101",
+		Question:   "What is the role of spindle fibers?",
+		Answer:     "They separate sister chromatids.",
+		IsAnswered: true,
+		Likes:      5,
+		IsVisible:  true,
+	}
+	db.Create(&qa)
+
 	service := NewService(db)
 	handler := NewHandler(service)
 

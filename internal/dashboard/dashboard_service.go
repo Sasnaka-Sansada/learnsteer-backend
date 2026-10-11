@@ -166,9 +166,11 @@ func (s *Service) calculateIslandRank(userID uint) int {
 
 func (s *Service) calculateSubjectProgress(userID uint, stream, medium string) ([]SubjectProgressDTO, int, int) {
 	var subjects []lesson.Subject
-	s.db.Where("stream = ? OR stream = 'General'", stream).
-		Order("order_index asc, id asc").
-		Find(&subjects)
+	query := s.db.Where("stream = ? OR stream = 'General'", stream)
+	if medium != "" {
+		query = query.Where("medium = ?", medium)
+	}
+	query.Order("order_index asc, id asc").Find(&subjects)
 
 	if len(subjects) == 0 {
 		// Fallback sample subjects matching frontend UI
@@ -309,27 +311,55 @@ func (s *Service) getSmartRevision(userID uint) SmartRevisionDTO {
 			if topic == "" {
 				topic = "Cell Biology"
 			}
+
+			// Find actual lesson and unit ID for this quiz or subject if tagged
+			var lessonID uint
+			var unitID uint
+			if parentQuiz.UnitID != nil && *parentQuiz.UnitID > 0 {
+				unitID = *parentQuiz.UnitID
+				var l lesson.Lesson
+				if s.db.Where("unit_id = ? AND is_visible = true", unitID).Order("lesson_number asc").First(&l).Error == nil {
+					lessonID = l.ID
+				}
+			}
+
+			if lessonID == 0 {
+				var l lesson.Lesson
+				if s.db.Where("is_visible = true").Order("id asc").First(&l).Error == nil {
+					lessonID = l.ID
+					unitID = l.UnitID
+				}
+			}
+
 			return SmartRevisionDTO{
 				Topic:       topic,
 				SubTopic:    "Key Concepts",
 				AccuracyPct: 42,
 				Message:     fmt.Sprintf("Focus on %s today. Your last test showed 42%% accuracy in related questions.", topic),
 				ActionText:  "Resume Lesson",
-				LessonID:    1,
-				UnitID:      1,
+				LessonID:    lessonID,
+				UnitID:      unitID,
 			}
 		}
 	}
 
-	// Default recommendation matching frontend
+	// Default recommendation dynamically referencing existing lesson
+	var defaultLesson lesson.Lesson
+	var defaultLessonID uint = 1
+	var defaultUnitID uint = 1
+	if s.db.Where("is_visible = true").Order("id asc").First(&defaultLesson).Error == nil {
+		defaultLessonID = defaultLesson.ID
+		defaultUnitID = defaultLesson.UnitID
+	}
+
 	return SmartRevisionDTO{
 		Topic:       "Cell Biology",
 		SubTopic:    "Mitochondria",
 		AccuracyPct: 42,
 		Message:     "Focus on Cell Biology today. Your last test showed 42% accuracy in Mitochondria questions.",
 		ActionText:  "Resume Lesson",
-		LessonID:    3,
-		UnitID:      1,
+		LessonID:    defaultLessonID,
+		UnitID:      defaultUnitID,
 	}
 }
 

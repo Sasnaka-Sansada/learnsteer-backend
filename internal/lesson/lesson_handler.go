@@ -125,6 +125,13 @@ func (h *Handler) GetSubjectUnits(c *gin.Context) {
 	userID := extractUserID(c)
 	units, err := h.service.GetSubjectUnits(uint(subjectID), userID)
 	if err != nil {
+		if err.Error() == "subject not found" {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"error":   "Subject not found",
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"error":   "Failed to fetch units: " + err.Error(),
@@ -163,6 +170,13 @@ func (h *Handler) GetLessonListOverview(c *gin.Context) {
 
 	data, err := h.service.GetLessonListOverview(uint(subjectID), userID, userStream, userMedium)
 	if err != nil {
+		if err.Error() == "subject not found" {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"error":   "Subject not found",
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"error":   "Failed to fetch lesson list: " + err.Error(),
@@ -196,6 +210,13 @@ func (h *Handler) GetDefaultLessonListOverview(c *gin.Context) {
 
 	data, err := h.service.GetLessonListOverview(uint(subjectID), userID, userStream, userMedium)
 	if err != nil {
+		if err.Error() == "subject not found" {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"error":   "Subject not found",
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"error":   "Failed to fetch lesson list: " + err.Error(),
@@ -267,6 +288,13 @@ func (h *Handler) ToggleLessonComplete(c *gin.Context) {
 
 	progress, err := h.service.ToggleLessonComplete(userID, uint(lessonID))
 	if err != nil {
+		if err.Error() == "lesson not found" {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"error":   "Lesson not found",
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"error":   "Failed to toggle lesson completion: " + err.Error(),
@@ -317,6 +345,13 @@ func (h *Handler) SaveLessonProgress(c *gin.Context) {
 
 	progress, err := h.service.SaveLessonProgress(userID, uint(lessonID), req.ProgressPercent)
 	if err != nil {
+		if err.Error() == "lesson not found" {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"error":   "Lesson not found",
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"error":   "Failed to save progress: " + err.Error(),
@@ -344,6 +379,13 @@ func (h *Handler) GetRevisionModules(c *gin.Context) {
 
 	modules, err := h.service.GetRevisionModules(uint(subjectID))
 	if err != nil {
+		if err.Error() == "subject not found" {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"error":   "Subject not found",
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"error":   "Failed to fetch revision modules: " + err.Error(),
@@ -375,6 +417,13 @@ func (h *Handler) GetPastPapers(c *gin.Context) {
 
 	papers, err := h.service.GetPastPapers(uint(subjectID), paperType, year)
 	if err != nil {
+		if err.Error() == "subject not found" {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"error":   "Subject not found",
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"error":   "Failed to fetch past papers: " + err.Error(),
@@ -474,6 +523,10 @@ func (h *Handler) PostLessonQuestion(c *gin.Context) {
 
 	qa, err := h.service.PostLessonQuestion(uint(lessonID), userID, req.Question)
 	if err != nil {
+		if err.Error() == "lesson not found" {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Lesson not found"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to post question: " + err.Error()})
 		return
 	}
@@ -499,6 +552,10 @@ func (h *Handler) LikeLessonQuestion(c *gin.Context) {
 
 	helpfulCount, err := h.service.LikeLessonQuestion(uint(lessonID), uint(questionID))
 	if err != nil {
+		if err.Error() == "question not found" {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Question not found"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update helpful count: " + err.Error()})
 		return
 	}
