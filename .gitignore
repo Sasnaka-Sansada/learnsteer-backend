@@ -1,6 +1,8 @@
 # Binaries
 /bin
 /dist
+/server
+cmd/server/server
 *.exe
 *.exe~
 *.dll
@@ -10,6 +12,8 @@
 # Environment Variables (NEVER commit these)
 .env
 *.db
+README.md
+README*
 
 # IDE Specifics
 .vscode/

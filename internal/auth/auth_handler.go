@@ -4,11 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"gorm.io/gorm"
 )
@@ -16,6 +13,45 @@ import (
 // Handler holds the service dependency
 type Handler struct {
 	service *Service
+}
+
+// ---------------------------------------------------------------------------
+// Request DTOs
+// ---------------------------------------------------------------------------
+
+// CreateStudentRequest — Collect essential data to get a student learning
+type CreateStudentRequest struct {
+	FirstName      string `json:"first_name" binding:"required"`
+	LastName       string `json:"last_name" binding:"required"`
+	Email          string `json:"email" binding:"required,email"`
+	Password       string `json:"password" binding:"required,min=6"`
+	NIC            string `json:"nic" binding:"required"`
+	WhatsappNumber string `json:"whatsapp_number" binding:"required"`
+	Stream         string `json:"stream" binding:"required"`  // Bio Science, Physical Science, Commerce, Technology, Arts
+	Medium         string `json:"medium" binding:"required"`  // Sinhala, Tamil, English
+}
+
+// UpdateStudentRequest — Profile completion, collected post-login (all optional)
+type UpdateStudentRequest struct {
+	Phone         string `json:"phone"`
+	District      string `json:"district"`
+	School        string `json:"school"`
+	City          string `json:"city"`
+	ALYear        string `json:"al_year"`
+	ALAttempt     string `json:"al_attempt"`
+	DateOfBirth   string `json:"date_of_birth"`
+	Gender        string `json:"gender"`
+	GuardianPhone string `json:"guardian_phone"`
+}
+
+// LoginRequest accepts Nickname, Email, or NIC as the identifier
+type LoginRequest struct {
+	Identifier string `json:"identifier" binding:"required"` // Nickname, Email, or NIC
+	Password   string `json:"password" binding:"required"`
+}
+
+type GoogleAuthRequest struct {
+	IDToken string `json:"id_token" binding:"required"`
 }
 
 // CheckNICRequest matches the incoming JSON payload exactly
@@ -28,24 +64,32 @@ type VerifyPasswordRequest struct {
 	Password string `json:"password" binding:"required"`
 }
 
-// UserProfileResponse is a safe DTO (Data Transfer Object) that hides the password hash
+// UserProfileResponse is a safe DTO that hides internal fields
 type UserProfileResponse struct {
+	StudentID      string `json:"student_id"`
+	Nickname       string `json:"nickname"`
 	FirstName      string `json:"first_name"`
 	LastName       string `json:"last_name"`
 	Email          string `json:"email"`
 	NIC            string `json:"nic"`
 	WhatsappNumber string `json:"whatsapp_number"`
+	Phone          string `json:"phone"`
 	School         string `json:"school"`
 	District       string `json:"district"`
+	City           string `json:"city"`
 	Stream         string `json:"stream"`
 	Medium         string `json:"medium"`
-	ALBatch        string `json:"al_batch"`
+	ALYear         string `json:"al_year"`
 	ALAttempt      string `json:"al_attempt"`
+	DateOfBirth    string `json:"date_of_birth"`
+	Gender         string `json:"gender"`
+	GuardianPhone  string `json:"guardian_phone"`
 	Role           string `json:"role"`
 }
 
 type CreateTicketRequest struct {
-	NIC string `json:"nic" binding:"required"`
+	NIC       string `json:"nic"`
+	StudentID string `json:"student_id"`
 }
 
 type ExchangeTicketRequest struct {
@@ -61,24 +105,24 @@ func NewHandler(service *Service) *Handler {
 func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 	authGroup := r.Group("/auth")
 	{
-		authGroup.POST("/register", h.Register)
+		// Public routes
+		authGroup.POST("/create-student", h.CreateStudent)
 		authGroup.POST("/login", h.Login)
 		authGroup.POST("/google", h.GoogleAuth)
-		authGroup.POST("/logout", h.Logout)
-		authGroup.GET("/me", h.Me)
 		authGroup.POST("/webhook/google-sheets", h.HandleGoogleSheetWebhook)
 		authGroup.POST("/check-nic", h.CheckNIC)
 		authGroup.POST("/verify-password", h.VerifyPassword)
-		authGroup.GET("/profile/:nic", h.GetProfile)
-		authGroup.PUT("/profile", h.UpdateProfile)
-		authGroup.POST("/profile", h.UpdateProfile)
+		authGroup.GET("/profile/:student_id", h.GetProfile)
 		// The React app calls this to trade the ticket for a JWT
 		authGroup.POST("/exchange", h.ExchangeSSOTicket)
-	}
 
-	// Session routes for root group compatibility (/api/me and /api/auth/logout)
-	r.GET("/me", h.Me)
-	r.POST("/logout", h.Logout)
+		// Protected routes (require JWT)
+		protectedAuth := authGroup.Group("/")
+		protectedAuth.Use(middleware.RequireAuth())
+		{
+			protectedAuth.PUT("/update-student", h.UpdateStudent)
+		}
+	}
 
 	// The B2B Server-to-Server Group
 	b2bGroup := r.Group("/b2b")
@@ -90,34 +134,13 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 	}
 }
 
-// RegisterRequest defines the JSON payload for user registration
-type RegisterRequest struct {
-	// Flexible fields for simple frontend apps
-	Name  string `json:"name"`
-	Phone string `json:"phone"`
+// ---------------------------------------------------------------------------
+// Create Student (replaces Register)
+// ---------------------------------------------------------------------------
 
-	// Identity & Security
-	Email     string `json:"email" binding:"required,email"`
-	Password  string `json:"password" binding:"required,min=6"`
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name"`
-
-	// Demographic Data (Optional)
-	ExamYear int    `json:"exam_year"` // e.g., 2025
-	Stream   string `json:"stream"`    // e.g., "Physical Science"
-	District string `json:"district"`  // e.g., "Gampaha"
-	School   string `json:"school"`    // e.g., "Royal College"
-}
-
-// LoginRequest defines the JSON payload for user login
-type LoginRequest struct {
-	Email    string `json:"email" binding:"required,email"`
-	Password string `json:"password" binding:"required"`
-}
-
-// Register handles creating a new student account
-func (h *Handler) Register(c *gin.Context) {
-	var req RegisterRequest
+// CreateStudent handles creating a new student account
+func (h *Handler) CreateStudent(c *gin.Context) {
+	var req CreateStudentRequest
 
 	// 1. Validate JSON payload
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -125,39 +148,109 @@ func (h *Handler) Register(c *gin.Context) {
 		return
 	}
 
-	// Derive FirstName/LastName from Name if not directly provided
-	if req.FirstName == "" && req.Name != "" {
-		parts := strings.SplitN(strings.TrimSpace(req.Name), " ", 2)
-		req.FirstName = parts[0]
-		if len(parts) > 1 {
-			req.LastName = parts[1]
-		}
-	}
-	if req.FirstName == "" {
-		req.FirstName = req.Email
-	}
-
 	// 2. Map Request JSON to Service DTO
-	dto := RegisterDTO{
-		Email:     req.Email,
-		Password:  req.Password,
-		FirstName: req.FirstName,
-		LastName:  req.LastName,
-		ExamYear:  req.ExamYear,
-		Stream:    req.Stream,
-		District:  req.District,
-		School:    req.School,
-		Phone:     req.Phone,
+	dto := CreateStudentDTO{
+		FirstName:      req.FirstName,
+		LastName:       req.LastName,
+		Email:          req.Email,
+		Password:       req.Password,
+		NIC:            req.NIC,
+		WhatsappNumber: req.WhatsappNumber,
+		Stream:         req.Stream,
+		Medium:         req.Medium,
 	}
 
 	// 3. Call Service Logic
-	if err := h.service.Register(dto); err != nil {
+	user, err := h.service.CreateStudent(dto)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusCreated, gin.H{"message": "User registered successfully"})
+	// 4. Auto-login: Generate JWT so the student can start immediately
+	token, err := h.service.generateJWT(*user)
+	if err != nil {
+		// User was created but token generation failed — still a success
+		c.JSON(http.StatusCreated, gin.H{
+			"success":    true,
+			"message":    fmt.Sprintf("Welcome to LearnSteer, %s!", user.Nickname),
+			"student_id": user.StudentID,
+			"nickname":   user.Nickname,
+		})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"success":    true,
+		"message":    fmt.Sprintf("Welcome to LearnSteer, %s!", user.Nickname),
+		"student_id": user.StudentID,
+		"nickname":   user.Nickname,
+		"token":      token,
+		"type":       "Bearer",
+	})
 }
+
+// ---------------------------------------------------------------------------
+// Update Student (profile completion)
+// ---------------------------------------------------------------------------
+
+// UpdateStudent handles updating a student's profile data post-login
+func (h *Handler) UpdateStudent(c *gin.Context) {
+	var req UpdateStudentRequest
+
+	// 1. Validate JSON payload
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: " + err.Error()})
+		return
+	}
+
+	// 2. Extract user ID from JWT context
+	uid, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	// Convert user_id from JWT claims (float64 from JSON) to uint
+	var userID uint
+	switch v := uid.(type) {
+	case float64:
+		userID = uint(v)
+	case uint:
+		userID = v
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Invalid user identity"})
+		return
+	}
+
+	// 3. Map to DTO
+	dto := UpdateStudentDTO{
+		Phone:         req.Phone,
+		District:      req.District,
+		School:        req.School,
+		City:          req.City,
+		ALYear:        req.ALYear,
+		ALAttempt:     req.ALAttempt,
+		DateOfBirth:   req.DateOfBirth,
+		Gender:        req.Gender,
+		GuardianPhone: req.GuardianPhone,
+	}
+
+	// 4. Call Service Logic
+	if err := h.service.UpdateStudent(userID, dto); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "Profile updated successfully",
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Login (accepts Nickname, Email, or NIC)
+// ---------------------------------------------------------------------------
 
 // Login handles user authentication and JWT generation
 func (h *Handler) Login(c *gin.Context) {
@@ -169,25 +262,28 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	// 2. Call Service to get Token
-	token, err := h.service.Login(req.Email, req.Password)
+	// 2. Call Service to get Token (accepts nickname, email, or NIC)
+	token, user, err := h.service.Login(req.Identifier, req.Password)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email or password"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid credentials"})
 		return
 	}
 
-	// Set HTTP-only session cookie for frontend cookie-based authentication
-	c.SetCookie("session_token", token, 86400, "/", "", false, true)
-
-	// 3. Return Token
+	// 3. Return Token and safe user info
 	c.JSON(http.StatusOK, gin.H{
 		"token": token,
 		"type":  "Bearer",
+		"user": gin.H{
+			"student_id": user.StudentID,
+			"nickname":   user.Nickname,
+			"first_name": user.FirstName,
+			"last_name":  user.LastName,
+			"email":      user.Email,
+			"role":       user.Role,
+			"medium":     user.Medium,
+			"stream":     user.Stream,
+		},
 	})
-}
-
-type GoogleAuthRequest struct {
-	IDToken string `json:"id_token" binding:"required"`
 }
 
 // GoogleAuth handles authentication using Google ID tokens
@@ -204,102 +300,26 @@ func (h *Handler) GoogleAuth(c *gin.Context) {
 		return
 	}
 
-	// Set HTTP-only session cookie for frontend cookie-based authentication
-	c.SetCookie("session_token", token, 86400, "/", "", false, true)
-
 	c.JSON(http.StatusOK, gin.H{
 		"token": token,
 		"type":  "Bearer",
-		"user":  user,
+		"user": gin.H{
+			"student_id": user.StudentID,
+			"nickname":   user.Nickname,
+			"first_name": user.FirstName,
+			"last_name":  user.LastName,
+			"email":      user.Email,
+			"role":       user.Role,
+			"medium":     user.Medium,
+			"stream":     user.Stream,
+			"picture":    user.Picture,
+		},
 	})
 }
 
-// Logout clears the HTTP-only session cookie
-func (h *Handler) Logout(c *gin.Context) {
-	c.SetCookie("session_token", "", -1, "/", "", false, true)
-	c.JSON(http.StatusOK, gin.H{"message": "Logged out successfully"})
-}
-
-// Me fetches the active authenticated user profile from Bearer header or session_token cookie
-func (h *Handler) Me(c *gin.Context) {
-	var tokenString string
-
-	// 1. Try Authorization header
-	authHeader := c.GetHeader("Authorization")
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		tokenString = strings.TrimPrefix(authHeader, "Bearer ")
-	} else {
-		// 2. Try session_token cookie
-		cookie, err := c.Cookie("session_token")
-		if err == nil {
-			tokenString = cookie
-		}
-	}
-
-	if tokenString == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	secret := os.Getenv("JWT_SECRET")
-	if secret == "" {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "JWT_SECRET not configured"})
-		return
-	}
-
-	token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-		}
-		return []byte(secret), nil
-	})
-
-	if err != nil || !token.Valid {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	subVal, ok := claims["sub"]
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	var user User
-	if err := h.service.db.First(&user, subVal).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "User profile not found"})
-		return
-	}
-
-	name := strings.TrimSpace(user.FirstName + " " + user.LastName)
-	if name == "" {
-		name = user.Email
-	}
-	phone := user.WhatsappNumber
-
-	c.JSON(http.StatusOK, gin.H{
-		"id":              user.ID,
-		"email":           user.Email,
-		"first_name":      user.FirstName,
-		"last_name":       user.LastName,
-		"name":            name,
-		"phone":           phone,
-		"whatsapp_number": user.WhatsappNumber,
-		"role":            user.Role,
-		"picture":         user.Picture,
-		"nic":             user.NIC,
-		"exam_year":       user.ExamYear,
-		"stream":          user.Stream,
-		"district":        user.District,
-		"school":          user.School,
-	})
-}
+// ---------------------------------------------------------------------------
+// Check NIC
+// ---------------------------------------------------------------------------
 
 // CheckNIC responds to the frontend with success and exists boolean
 func (h *Handler) CheckNIC(c *gin.Context) {
@@ -307,7 +327,6 @@ func (h *Handler) CheckNIC(c *gin.Context) {
 
 	// 1. Bind the incoming JSON
 	if err := c.ShouldBindJSON(&req); err != nil {
-		// Return 400 Bad Request if the JSON is malformed or NIC is missing
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
 			"error":   "Valid NIC is required in the payload",
@@ -337,11 +356,17 @@ func (h *Handler) CheckNIC(c *gin.Context) {
 
 	// NIC exists. Construct the response.
 	c.JSON(http.StatusOK, gin.H{
-		"success":       true,
-		"exists":        true,
-		"has_password":  user.PasswordHash != "",
+		"success":      true,
+		"exists":       true,
+		"student_id":   user.StudentID,
+		"nickname":     user.Nickname,
+		"has_password": user.PasswordHash != "",
 	})
 }
+
+// ---------------------------------------------------------------------------
+// Verify Password
+// ---------------------------------------------------------------------------
 
 // VerifyPassword responds to the microservice indicating if the credentials are valid
 func (h *Handler) VerifyPassword(c *gin.Context) {
@@ -373,20 +398,24 @@ func (h *Handler) VerifyPassword(c *gin.Context) {
 	})
 }
 
-// GetProfile fetches a user's safe profile data by their NIC
+// ---------------------------------------------------------------------------
+// Get Profile (by Student ID)
+// ---------------------------------------------------------------------------
+
+// GetProfile fetches a user's safe profile data by their Student ID
 func (h *Handler) GetProfile(c *gin.Context) {
-	// 1. Extract the NIC from the URL path parameter (e.g., /profile/200112345678)
-	nic := c.Param("nic")
-	if nic == "" {
+	// 1. Extract the student_id from the URL path parameter
+	studentID := c.Param("student_id")
+	if studentID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   "NIC parameter is required",
+			"error":   "Student ID parameter is required",
 		})
 		return
 	}
 
-	// 2. Fetch the user using your existing service method
-	user, err := h.service.GetUserByNIC(nic)
+	// 2. Fetch the user using the student ID
+	user, err := h.service.GetUserByStudentID(studentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{
@@ -404,17 +433,24 @@ func (h *Handler) GetProfile(c *gin.Context) {
 
 	// 3. Map the database model to our safe DTO
 	safeProfile := UserProfileResponse{
+		StudentID:      user.StudentID,
+		Nickname:       user.Nickname,
 		FirstName:      user.FirstName,
 		LastName:       user.LastName,
 		Email:          user.Email,
 		NIC:            user.NIC,
 		WhatsappNumber: user.WhatsappNumber,
+		Phone:          user.Phone,
 		School:         user.School,
 		District:       user.District,
+		City:           user.City,
 		Stream:         user.Stream,
 		Medium:         user.Medium,
-		ALBatch:        user.ALBatch,
+		ALYear:         user.ALYear,
 		ALAttempt:      user.ALAttempt,
+		DateOfBirth:    user.DateOfBirth,
+		Gender:         user.Gender,
+		GuardianPhone:  user.GuardianPhone,
 		Role:           user.Role,
 	}
 
@@ -425,16 +461,37 @@ func (h *Handler) GetProfile(c *gin.Context) {
 	})
 }
 
-// CreateB2BTicket is called by the external Node.js server
+// ---------------------------------------------------------------------------
+// B2B SSO Tickets
+// ---------------------------------------------------------------------------
+
+// CreateB2BTicket is called by external servers (e.g. Node.js backend)
 func (h *Handler) CreateB2BTicket(c *gin.Context) {
 	var req CreateTicketRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "NIC is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
 
-	// In a real B2B system, you might also verify the NIC exists here first
-	ticket, err := h.service.GenerateSSOTicket(req.NIC)
+	if req.NIC == "" && req.StudentID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Either nic or student_id is required in the payload"})
+		return
+	}
+
+	var user *User
+	var err error
+	if req.StudentID != "" {
+		user, err = h.service.GetUserByStudentID(req.StudentID)
+	} else {
+		user, err = h.service.GetUserByNIC(req.NIC)
+	}
+
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Student not found"})
+		return
+	}
+
+	ticket, err := h.service.GenerateSSOTicket(user.StudentID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate ticket"})
 		return
@@ -465,7 +522,7 @@ func (h *Handler) ExchangeSSOTicket(c *gin.Context) {
 		return
 	}
 
-	// 2. Generate the real Go JWT using your existing method!
+	// 2. Generate the real Go JWT
 	token, err := h.service.generateJWT(*user)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate session"})
@@ -477,97 +534,9 @@ func (h *Handler) ExchangeSSOTicket(c *gin.Context) {
 		"success": true,
 		"token":   token,
 		"user": gin.H{
-			"nic":  user.NIC,
-			"role": user.Role,
-		},
-	})
-}
-
-func (h *Handler) UpdateProfile(c *gin.Context) {
-	var tokenString string
-	authHeader := c.GetHeader("Authorization")
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		tokenString = strings.TrimPrefix(authHeader, "Bearer ")
-	} else {
-		cookie, err := c.Cookie("session_token")
-		if err == nil {
-			tokenString = cookie
-		}
-	}
-
-	if tokenString == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	secret := os.Getenv("JWT_SECRET")
-	token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-		}
-		return []byte(secret), nil
-	})
-
-	if err != nil || !token.Valid {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	subVal, ok := claims["sub"]
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized subject"})
-		return
-	}
-
-	userIDFloat, ok := subVal.(float64)
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid user ID"})
-		return
-	}
-
-	var dto UpdateProfileDTO
-	if err := c.ShouldBindJSON(&dto); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid payload: " + err.Error()})
-		return
-	}
-
-	updatedUser, err := h.service.UpdateProfile(uint(userIDFloat), dto)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	name := strings.TrimSpace(updatedUser.FirstName + " " + updatedUser.LastName)
-	if name == "" {
-		name = updatedUser.Email
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "Profile updated successfully",
-		"user": gin.H{
-			"id":              updatedUser.ID,
-			"email":           updatedUser.Email,
-			"first_name":      updatedUser.FirstName,
-			"last_name":       updatedUser.LastName,
-			"name":            name,
-			"phone":           updatedUser.WhatsappNumber,
-			"whatsapp_number": updatedUser.WhatsappNumber,
-			"role":            updatedUser.Role,
-			"picture":         updatedUser.Picture,
-			"nic":             updatedUser.NIC,
-			"exam_year":       updatedUser.ExamYear,
-			"stream":          updatedUser.Stream,
-			"district":        updatedUser.District,
-			"school":          updatedUser.School,
-			"medium":          updatedUser.Medium,
-			"al_batch":        updatedUser.ALBatch,
-			"al_attempt":      updatedUser.ALAttempt,
+			"student_id": user.StudentID,
+			"nickname":   user.Nickname,
+			"role":       user.Role,
 		},
 	})
 }
