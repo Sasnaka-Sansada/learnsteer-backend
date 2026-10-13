@@ -3,6 +3,7 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -262,9 +263,10 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	// 2. Call Service to get Token (accepts nickname, email, or NIC)
+	// 2. Call Service to get Token (accepts student_id, nickname, email, or NIC)
 	token, user, err := h.service.Login(req.Identifier, req.Password)
 	if err != nil {
+		log.Printf("⚠️ Login failed for identifier '%s': %v", req.Identifier, err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid credentials"})
 		return
 	}
@@ -296,6 +298,7 @@ func (h *Handler) GoogleAuth(c *gin.Context) {
 
 	token, user, err := h.service.GoogleLogin(c.Request.Context(), req.IDToken)
 	if err != nil {
+		log.Printf("⚠️ Google login failed: %v", err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 		return
 	}

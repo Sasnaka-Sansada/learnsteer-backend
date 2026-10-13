@@ -3,8 +3,11 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"os"
 	"time"
@@ -235,8 +238,8 @@ func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 func (s *Service) Login(identifier, password string) (string, *User, error) {
 	var user User
 
-	// 1. Find user by nickname, email, or NIC
-	err := s.db.Where("nickname = ? OR email = ? OR nic = ?", identifier, identifier, identifier).First(&user).Error
+	// 1. Find user by student_id, nickname, email, or NIC
+	err := s.db.Where("student_id = ? OR nickname = ? OR email = ? OR nic = ?", identifier, identifier, identifier, identifier).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", nil, errors.New("invalid credentials")
@@ -512,11 +515,15 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 	if firstName == "" {
 		firstName = email
 	}
+	if familyName == "" {
+		familyName = "Student"
+	}
 
 	var user User
 	err = s.db.Where("email = ? OR google_id = ?", email, googleID).First(&user).Error
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("❌ Database query error during Google login: %v", err)
 			return "", nil, err
 		}
 
@@ -530,13 +537,20 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 			return "", nil, err
 		}
 
+		// Deterministic unique pseudo-NIC within 20 chars to respect PostgreSQL VARCHAR(20) constraint
+		hasher := sha256.New()
+		hasher.Write([]byte(googleID))
+		nicHash := hex.EncodeToString(hasher.Sum(nil))[:18]
+		nic := fmt.Sprintf("G-%s", nicHash)
+
 		user = User{
 			StudentID:      studentID,
 			Nickname:       nickname,
 			Email:          email,
+			PasswordHash:   "OAUTH_GOOGLE",
 			FirstName:      firstName,
 			LastName:       familyName,
-			NIC:            fmt.Sprintf("google_%s", googleID),
+			NIC:            nic,
 			WhatsappNumber: "N/A",
 			Role:           "student",
 			Stream:         "N/A",
@@ -545,7 +559,8 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 			GoogleID:       googleID,
 		}
 		if err := s.db.Create(&user).Error; err != nil {
-			return "", nil, errors.New("failed to create user account")
+			log.Printf("❌ Failed to create Google user '%s': %v", email, err)
+			return "", nil, fmt.Errorf("failed to create user account: %w", err)
 		}
 	} else {
 		updates := map[string]interface{}{}
@@ -563,6 +578,7 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 		}
 		if len(updates) > 0 {
 			if err := s.db.Model(&user).Updates(updates).Error; err != nil {
+				log.Printf("❌ Failed to update Google user '%s': %v", email, err)
 				return "", nil, err
 			}
 			if err := s.db.First(&user, user.ID).Error; err != nil {
@@ -573,6 +589,7 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 
 	token, err := s.generateJWT(user)
 	if err != nil {
+		log.Printf("❌ Failed to generate JWT for user '%s': %v", user.Email, err)
 		return "", nil, errors.New("failed to generate authentication token")
 	}
 
