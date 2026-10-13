@@ -42,6 +42,8 @@ type User struct {
 	DateOfBirth   string `json:"date_of_birth"`
 	Gender        string `json:"gender"`
 	GuardianPhone string `json:"guardian_phone"`
+	Picture       string `json:"picture,omitempty"`
+	GoogleID      string `gorm:"index" json:"google_id,omitempty"`
 }
 
 // SSOTicket represents a short-lived token for cross-service authentication

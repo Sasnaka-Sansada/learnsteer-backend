@@ -50,6 +50,10 @@ type LoginRequest struct {
 	Password   string `json:"password" binding:"required"`
 }
 
+type GoogleAuthRequest struct {
+	IDToken string `json:"id_token" binding:"required"`
+}
+
 // CheckNICRequest matches the incoming JSON payload exactly
 type CheckNICRequest struct {
 	NIC string `json:"NIC" binding:"required"`
@@ -104,6 +108,7 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		// Public routes
 		authGroup.POST("/create-student", h.CreateStudent)
 		authGroup.POST("/login", h.Login)
+		authGroup.POST("/google", h.GoogleAuth)
 		authGroup.POST("/webhook/google-sheets", h.HandleGoogleSheetWebhook)
 		authGroup.POST("/check-nic", h.CheckNIC)
 		authGroup.POST("/verify-password", h.VerifyPassword)
@@ -277,6 +282,37 @@ func (h *Handler) Login(c *gin.Context) {
 			"role":       user.Role,
 			"medium":     user.Medium,
 			"stream":     user.Stream,
+		},
+	})
+}
+
+// GoogleAuth handles authentication using Google ID tokens
+func (h *Handler) GoogleAuth(c *gin.Context) {
+	var req GoogleAuthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: missing or invalid id_token"})
+		return
+	}
+
+	token, user, err := h.service.GoogleLogin(c.Request.Context(), req.IDToken)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"token": token,
+		"type":  "Bearer",
+		"user": gin.H{
+			"student_id": user.StudentID,
+			"nickname":   user.Nickname,
+			"first_name": user.FirstName,
+			"last_name":  user.LastName,
+			"email":      user.Email,
+			"role":       user.Role,
+			"medium":     user.Medium,
+			"stream":     user.Stream,
+			"picture":    user.Picture,
 		},
 	})
 }
