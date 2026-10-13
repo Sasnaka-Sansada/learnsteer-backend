@@ -3,6 +3,7 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -33,21 +34,32 @@ type CreateStudentRequest struct {
 
 // UpdateStudentRequest — Profile completion, collected post-login (all optional)
 type UpdateStudentRequest struct {
-	Phone         string `json:"phone"`
-	District      string `json:"district"`
-	School        string `json:"school"`
-	City          string `json:"city"`
-	ALYear        string `json:"al_year"`
-	ALAttempt     string `json:"al_attempt"`
-	DateOfBirth   string `json:"date_of_birth"`
-	Gender        string `json:"gender"`
-	GuardianPhone string `json:"guardian_phone"`
+	FirstName      string      `json:"first_name"`
+	LastName       string      `json:"last_name"`
+	Phone          string      `json:"phone"`
+	WhatsappNumber string      `json:"whatsapp_number"`
+	District       string      `json:"district"`
+	School         string      `json:"school"`
+	City           string      `json:"city"`
+	Stream         string      `json:"stream"`
+	Medium         string      `json:"medium"`
+	ALYear         string      `json:"al_year"`
+	ALBatch        string      `json:"al_batch"`
+	ExamYear       interface{} `json:"exam_year"`
+	ALAttempt      string      `json:"al_attempt"`
+	DateOfBirth    string      `json:"date_of_birth"`
+	Gender         string      `json:"gender"`
+	GuardianPhone  string      `json:"guardian_phone"`
 }
 
 // LoginRequest accepts Nickname, Email, or NIC as the identifier
 type LoginRequest struct {
 	Identifier string `json:"identifier" binding:"required"` // Nickname, Email, or NIC
 	Password   string `json:"password" binding:"required"`
+}
+
+type GoogleAuthRequest struct {
+	IDToken string `json:"id_token" binding:"required"`
 }
 
 // CheckNICRequest matches the incoming JSON payload exactly
@@ -104,6 +116,7 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		// Public routes
 		authGroup.POST("/create-student", h.CreateStudent)
 		authGroup.POST("/login", h.Login)
+		authGroup.POST("/google", h.GoogleAuth)
 		authGroup.POST("/webhook/google-sheets", h.HandleGoogleSheetWebhook)
 		authGroup.POST("/check-nic", h.CheckNIC)
 		authGroup.POST("/verify-password", h.VerifyPassword)
@@ -112,10 +125,12 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		authGroup.POST("/exchange", h.ExchangeSSOTicket)
 
 		// Protected routes (require JWT)
-		protectedAuth := authGroup.Group("/")
+		protectedAuth := authGroup.Group("")
 		protectedAuth.Use(middleware.RequireAuth())
 		{
+			protectedAuth.GET("/me", h.GetMe)
 			protectedAuth.PUT("/update-student", h.UpdateStudent)
+			protectedAuth.PUT("/profile", h.UpdateStudent)
 		}
 	}
 
@@ -213,22 +228,54 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 		userID = uint(v)
 	case uint:
 		userID = v
+	case int:
+		userID = uint(v)
 	default:
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Invalid user identity"})
 		return
 	}
 
 	// 3. Map to DTO
+	alYear := req.ALYear
+	if alYear == "" && req.ALBatch != "" {
+		alYear = req.ALBatch
+	}
+	if alYear == "" && req.ExamYear != nil {
+		switch v := req.ExamYear.(type) {
+		case string:
+			alYear = v
+		case float64:
+			alYear = fmt.Sprintf("%.0f", v)
+		case int:
+			alYear = fmt.Sprintf("%d", v)
+		}
+	}
+
+	phone := req.Phone
+	if phone == "" && req.WhatsappNumber != "" {
+		phone = req.WhatsappNumber
+	}
+
+	whatsappNumber := req.WhatsappNumber
+	if whatsappNumber == "" && req.Phone != "" {
+		whatsappNumber = req.Phone
+	}
+
 	dto := UpdateStudentDTO{
-		Phone:         req.Phone,
-		District:      req.District,
-		School:        req.School,
-		City:          req.City,
-		ALYear:        req.ALYear,
-		ALAttempt:     req.ALAttempt,
-		DateOfBirth:   req.DateOfBirth,
-		Gender:        req.Gender,
-		GuardianPhone: req.GuardianPhone,
+		FirstName:      req.FirstName,
+		LastName:       req.LastName,
+		Phone:          phone,
+		WhatsappNumber: whatsappNumber,
+		District:       req.District,
+		School:         req.School,
+		City:           req.City,
+		Stream:         req.Stream,
+		Medium:         req.Medium,
+		ALYear:         alYear,
+		ALAttempt:      req.ALAttempt,
+		DateOfBirth:    req.DateOfBirth,
+		Gender:         req.Gender,
+		GuardianPhone:  req.GuardianPhone,
 	}
 
 	// 4. Call Service Logic
@@ -257,9 +304,10 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	// 2. Call Service to get Token (accepts nickname, email, or NIC)
+	// 2. Call Service to get Token (accepts student_id, nickname, email, or NIC)
 	token, user, err := h.service.Login(req.Identifier, req.Password)
 	if err != nil {
+		log.Printf("⚠️ Login failed for identifier '%s': %v", req.Identifier, err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid credentials"})
 		return
 	}
@@ -277,6 +325,38 @@ func (h *Handler) Login(c *gin.Context) {
 			"role":       user.Role,
 			"medium":     user.Medium,
 			"stream":     user.Stream,
+		},
+	})
+}
+
+// GoogleAuth handles authentication using Google ID tokens
+func (h *Handler) GoogleAuth(c *gin.Context) {
+	var req GoogleAuthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: missing or invalid id_token"})
+		return
+	}
+
+	token, user, err := h.service.GoogleLogin(c.Request.Context(), req.IDToken)
+	if err != nil {
+		log.Printf("⚠️ Google login failed: %v", err)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"token": token,
+		"type":  "Bearer",
+		"user": gin.H{
+			"student_id": user.StudentID,
+			"nickname":   user.Nickname,
+			"first_name": user.FirstName,
+			"last_name":  user.LastName,
+			"email":      user.Email,
+			"role":       user.Role,
+			"medium":     user.Medium,
+			"stream":     user.Stream,
+			"picture":    user.Picture,
 		},
 	})
 }
@@ -359,6 +439,71 @@ func (h *Handler) VerifyPassword(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success":  true,
 		"is_valid": isValid,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Get Current Authenticated Profile
+// ---------------------------------------------------------------------------
+
+// GetMe fetches the authenticated user's profile
+func (h *Handler) GetMe(c *gin.Context) {
+	var userID uint
+	if uid, exists := c.Get("user_id"); exists {
+		switch v := uid.(type) {
+		case float64:
+			userID = uint(v)
+		case uint:
+			userID = v
+		case int:
+			userID = uint(v)
+		}
+	} else if uidAlt, existsAlt := c.Get("userID"); existsAlt {
+		switch v := uidAlt.(type) {
+		case float64:
+			userID = uint(v)
+		case uint:
+			userID = v
+		case int:
+			userID = uint(v)
+		}
+	}
+
+	var user *User
+	var err error
+	if userID > 0 {
+		user, err = h.service.GetUserByID(userID)
+	} else if studentID, exists := c.Get("student_id"); exists && studentID != "" {
+		user, err = h.service.GetUserByStudentID(studentID.(string))
+	}
+
+	if err != nil || user == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "User profile not found"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"id":              user.ID,
+		"student_id":      user.StudentID,
+		"nickname":        user.Nickname,
+		"first_name":      user.FirstName,
+		"last_name":       user.LastName,
+		"email":           user.Email,
+		"nic":             user.NIC,
+		"whatsapp_number": user.WhatsappNumber,
+		"phone":           user.Phone,
+		"school":          user.School,
+		"district":        user.District,
+		"city":            user.City,
+		"stream":          user.Stream,
+		"medium":          user.Medium,
+		"al_year":         user.ALYear,
+		"al_attempt":      user.ALAttempt,
+		"date_of_birth":   user.DateOfBirth,
+		"gender":          user.Gender,
+		"guardian_phone":  user.GuardianPhone,
+		"picture":         user.Picture,
+		"role":            user.Role,
 	})
 }
 

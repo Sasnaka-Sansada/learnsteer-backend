@@ -11,6 +11,7 @@ cmd/server/server
 
 # Environment Variables (NEVER commit these)
 .env
+*.db
 README.md
 README*
 

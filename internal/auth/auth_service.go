@@ -1,15 +1,20 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"os"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/api/idtoken"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -93,15 +98,20 @@ type CreateStudentDTO struct {
 
 // UpdateStudentDTO holds data for profile completion (all optional)
 type UpdateStudentDTO struct {
-	Phone         string
-	District      string
-	School        string
-	City          string
-	ALYear        string
-	ALAttempt     string
-	DateOfBirth   string
-	Gender        string
-	GuardianPhone string
+	FirstName      string
+	LastName       string
+	Phone          string
+	WhatsappNumber string
+	District       string
+	School         string
+	City           string
+	Stream         string
+	Medium         string
+	ALYear         string
+	ALAttempt      string
+	DateOfBirth    string
+	Gender         string
+	GuardianPhone  string
 }
 
 // ---------------------------------------------------------------------------
@@ -191,6 +201,22 @@ func (s *Service) CreateStudent(req CreateStudentDTO) (*User, error) {
 func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 	updates := map[string]interface{}{}
 
+	if dto.FirstName != "" {
+		updates["first_name"] = dto.FirstName
+	}
+	if dto.LastName != "" {
+		updates["last_name"] = dto.LastName
+	}
+	if dto.WhatsappNumber != "" {
+		updates["whatsapp_number"] = dto.WhatsappNumber
+	}
+	if dto.Stream != "" {
+		updates["stream"] = dto.Stream
+	}
+	if dto.Medium != "" {
+		updates["medium"] = dto.Medium
+	}
+
 	if dto.Phone != "" {
 		updates["phone"] = dto.Phone
 	}
@@ -233,8 +259,8 @@ func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 func (s *Service) Login(identifier, password string) (string, *User, error) {
 	var user User
 
-	// 1. Find user by nickname, email, or NIC
-	err := s.db.Where("nickname = ? OR email = ? OR nic = ?", identifier, identifier, identifier).First(&user).Error
+	// 1. Find user by student_id, nickname, email, or NIC
+	err := s.db.Where("student_id = ? OR nickname = ? OR email = ? OR nic = ?", identifier, identifier, identifier, identifier).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", nil, errors.New("invalid credentials")
@@ -390,6 +416,16 @@ func (s *Service) GetUserByNIC(nic string) (*User, error) {
 	return &user, nil
 }
 
+// GetUserByID fetches the user by their numeric primary key
+func (s *Service) GetUserByID(id uint) (*User, error) {
+	var user User
+	err := s.db.Where("id = ?", id).First(&user).Error
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 // GetUserByStudentID fetches the user by their platform student ID
 func (s *Service) GetUserByStudentID(studentID string) (*User, error) {
 	var user User
@@ -482,4 +518,111 @@ func (s *Service) ConsumeSSOTicket(ticketStr string) (*User, error) {
 	}
 
 	return &user, nil
+}
+
+// GoogleLogin validates a Google ID token, creates or updates a user, and returns a JWT token.
+func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *User, error) {
+	clientID := os.Getenv("GOOGLE_CLIENT_ID")
+	if clientID == "" {
+		return "", nil, errors.New("GOOGLE_CLIENT_ID environment variable is missing")
+	}
+
+	payload, err := idtoken.Validate(ctx, idToken, clientID)
+	if err != nil {
+		return "", nil, errors.New("invalid Google ID token")
+	}
+
+	email, _ := payload.Claims["email"].(string)
+	if email == "" {
+		return "", nil, errors.New("Google ID token missing email claim")
+	}
+
+	givenName, _ := payload.Claims["given_name"].(string)
+	familyName, _ := payload.Claims["family_name"].(string)
+	picture, _ := payload.Claims["picture"].(string)
+	googleID := payload.Subject
+
+	firstName := givenName
+	if firstName == "" {
+		firstName = email
+	}
+	if familyName == "" {
+		familyName = "Student"
+	}
+
+	var user User
+	err = s.db.Where("email = ? OR google_id = ?", email, googleID).First(&user).Error
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("❌ Database query error during Google login: %v", err)
+			return "", nil, err
+		}
+
+		studentID, err := generateStudentID()
+		if err != nil {
+			return "", nil, err
+		}
+
+		nickname, err := generateNickname()
+		if err != nil {
+			return "", nil, err
+		}
+
+		// Deterministic unique pseudo-NIC within 20 chars to respect PostgreSQL VARCHAR(20) constraint
+		hasher := sha256.New()
+		hasher.Write([]byte(googleID))
+		nicHash := hex.EncodeToString(hasher.Sum(nil))[:18]
+		nic := fmt.Sprintf("G-%s", nicHash)
+
+		user = User{
+			StudentID:      studentID,
+			Nickname:       nickname,
+			Email:          email,
+			PasswordHash:   "OAUTH_GOOGLE",
+			FirstName:      firstName,
+			LastName:       familyName,
+			NIC:            nic,
+			WhatsappNumber: "N/A",
+			Role:           "student",
+			Stream:         "N/A",
+			Medium:         "N/A",
+			Picture:        picture,
+			GoogleID:       googleID,
+		}
+		if err := s.db.Create(&user).Error; err != nil {
+			log.Printf("❌ Failed to create Google user '%s': %v", email, err)
+			return "", nil, fmt.Errorf("failed to create user account: %w", err)
+		}
+	} else {
+		updates := map[string]interface{}{}
+		if user.GoogleID == "" {
+			updates["google_id"] = googleID
+		}
+		if picture != "" && user.Picture == "" {
+			updates["picture"] = picture
+		}
+		if user.FirstName == "" && firstName != "" {
+			updates["first_name"] = firstName
+		}
+		if user.LastName == "" && familyName != "" {
+			updates["last_name"] = familyName
+		}
+		if len(updates) > 0 {
+			if err := s.db.Model(&user).Updates(updates).Error; err != nil {
+				log.Printf("❌ Failed to update Google user '%s': %v", email, err)
+				return "", nil, err
+			}
+			if err := s.db.First(&user, user.ID).Error; err != nil {
+				return "", nil, err
+			}
+		}
+	}
+
+	token, err := s.generateJWT(user)
+	if err != nil {
+		log.Printf("❌ Failed to generate JWT for user '%s': %v", user.Email, err)
+		return "", nil, errors.New("failed to generate authentication token")
+	}
+
+	return token, &user, nil
 }

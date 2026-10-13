@@ -19,7 +19,7 @@ type User struct {
 
 	// Core Identity (All required at creation)
 	Email          string `gorm:"uniqueIndex;not null" json:"email"`
-	PasswordHash   string `json:"-"` // Never send password in JSON
+	PasswordHash   string `gorm:"default:'OAUTH_GOOGLE'" json:"-"` // Never send password in JSON
 	FirstName      string `gorm:"not null" json:"first_name"`
 	LastName       string `gorm:"not null" json:"last_name"`
 	NIC            string `gorm:"uniqueIndex;not null" json:"nic"`
@@ -42,6 +42,8 @@ type User struct {
 	DateOfBirth   string `json:"date_of_birth"`
 	Gender        string `json:"gender"`
 	GuardianPhone string `json:"guardian_phone"`
+	Picture       string `json:"picture,omitempty"`
+	GoogleID      string `gorm:"index" json:"google_id,omitempty"`
 }
 
 // SSOTicket represents a short-lived token for cross-service authentication
