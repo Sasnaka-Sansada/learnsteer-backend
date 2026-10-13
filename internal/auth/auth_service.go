@@ -98,15 +98,20 @@ type CreateStudentDTO struct {
 
 // UpdateStudentDTO holds data for profile completion (all optional)
 type UpdateStudentDTO struct {
-	Phone         string
-	District      string
-	School        string
-	City          string
-	ALYear        string
-	ALAttempt     string
-	DateOfBirth   string
-	Gender        string
-	GuardianPhone string
+	FirstName      string
+	LastName       string
+	Phone          string
+	WhatsappNumber string
+	District       string
+	School         string
+	City           string
+	Stream         string
+	Medium         string
+	ALYear         string
+	ALAttempt      string
+	DateOfBirth    string
+	Gender         string
+	GuardianPhone  string
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +200,22 @@ func (s *Service) CreateStudent(req CreateStudentDTO) (*User, error) {
 // UpdateStudent updates a student's profile with additional data (only non-empty fields)
 func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 	updates := map[string]interface{}{}
+
+	if dto.FirstName != "" {
+		updates["first_name"] = dto.FirstName
+	}
+	if dto.LastName != "" {
+		updates["last_name"] = dto.LastName
+	}
+	if dto.WhatsappNumber != "" {
+		updates["whatsapp_number"] = dto.WhatsappNumber
+	}
+	if dto.Stream != "" {
+		updates["stream"] = dto.Stream
+	}
+	if dto.Medium != "" {
+		updates["medium"] = dto.Medium
+	}
 
 	if dto.Phone != "" {
 		updates["phone"] = dto.Phone
@@ -389,6 +410,16 @@ func (s *Service) CheckNICExists(nic string) (bool, error) {
 func (s *Service) GetUserByNIC(nic string) (*User, error) {
 	var user User
 	err := s.db.Where("nic = ?", nic).First(&user).Error
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+// GetUserByID fetches the user by their numeric primary key
+func (s *Service) GetUserByID(id uint) (*User, error) {
+	var user User
+	err := s.db.Where("id = ?", id).First(&user).Error
 	if err != nil {
 		return nil, err
 	}
