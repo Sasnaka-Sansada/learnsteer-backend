@@ -109,7 +109,7 @@ func main() {
 
 	// Configure CORS (Important for React Frontend)
 	config := cors.DefaultConfig()
-	config.AllowOrigins = []string{"http://localhost:5173", "http://localhost:3000", "http://localhost:5174"}
+	config.AllowOrigins = []string{"http://localhost:5173", "http://localhost:3000", "http://localhost:5174", "https://ss-ls20.vercel.app"}
 	config.AllowCredentials = true
 	config.AllowHeaders = []string{"Origin", "Content-Length", "Content-Type", "Authorization"}
 	config.AllowMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
