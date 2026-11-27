@@ -1,17 +1,46 @@
-name: Build and Push Backend Image to GHCR
+name: CI/CD — Test, Build & Deploy to Azure
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
   workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
   packages: write
 
 jobs:
-  build-and-push:
+  test:
+    name: Go Vet & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        run: go test -v ./...
+
+  deploy:
+    name: Build Image & Deploy to Azure Container Apps
+    needs: test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -38,3 +67,25 @@ jobs:
             ghcr.io/sasnaka-sansada/learnsteer-backend:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy to Azure Container Apps
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          az containerapp update \
+            --name app-learnsteer-backend \
+            --resource-group Learnsteer_New \
+            --image "ghcr.io/sasnaka-sansada/learnsteer-backend:${{ github.sha }}" \
+            --revision-suffix "v${{ github.run_number }}-${SHORT_SHA}" \
+            --query "{name:name, status:properties.provisioningState, runningStatus:properties.runningStatus, latestRevision:properties.latestRevisionName}" \
+            -o json
+
+      - name: Verify live HTTPS health endpoint
+        run: |
+          sleep 10
+          curl -fsS https://lsapi-1ba493.sasnaka.org/api/v1/health
+          echo ""
