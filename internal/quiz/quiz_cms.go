@@ -215,7 +215,7 @@ func (s *Service) listQuizzesFromCMS(page, limit int, medium string, stream stri
 		args = append(args, medium)
 	}
 	if stream != "" {
-		whereClause += " AND q.streams::jsonb ? ?"
+		whereClause += " AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(q.streams, '[]'::jsonb)) elem WHERE elem = ?)"
 		args = append(args, stream)
 	}
 
