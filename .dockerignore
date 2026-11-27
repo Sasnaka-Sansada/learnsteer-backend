@@ -1,0 +1,8 @@
+.git
+.gitignore
+.env
+.env.*
+*.db
+bin/
+documentation.md
+learnsteer_postman_collection.json
