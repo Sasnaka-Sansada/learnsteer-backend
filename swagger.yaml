@@ -3,13 +3,19 @@ info:
   title: LearnSteer Platform REST API
   description: |
     Official Backend API for the **Sasnaka Sansada LearnSteer Platform** — an educational self-learning, diagnostic examination, and syllabus streaming platform for Sri Lankan A/L students.
-  version: 1.0.0
+
+    **Data Architecture (Azure):**
+    - **Lessons, Subjects, Units, Notes, Resources & Quizzes:** Read-only from the Strapi CMS PostgreSQL database (`CMS_DATABASE_URL`).
+    - **Users, Auth, Progress, Submissions, Q&A & Leaderboards:** Read/Write on the Common Student PostgreSQL database (`DATABASE_URL`).
+  version: 1.1.0
   contact:
     name: Sasnaka Sansada Tech Team
     email: support@learnsteer.lk
 servers:
-  - url: https://ss-quiz-platform-backend-8f9b2c83591e.herokuapp.com/api/v1
-    description: Production Heroku Server
+  - url: https://lsapi-1ba493.sasnaka.org/api/v1
+    description: Production Azure Container Apps Server
+  - url: https://app-learnsteer-backend.icybay-e87dbc69.southindia.azurecontainerapps.io/api/v1
+    description: Azure Container Apps Default FQDN
   - url: http://localhost:8080/api/v1
     description: Local Development Server
 
@@ -50,7 +56,8 @@ paths:
               example:
                 status: up
                 database: connected
-                time: "2026-08-24T01:00:00+05:30"
+                cms_database: connected
+                time: "2026-11-28T01:30:00+05:30"
 
   /wakeup:
     get:
