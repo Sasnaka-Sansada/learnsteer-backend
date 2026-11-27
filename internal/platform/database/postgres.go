@@ -76,3 +76,38 @@ func NewPostgresDB() (*gorm.DB, error) {
 	log.Println("✅ PostgreSQL connection established with pooling configured")
 	return db, nil
 }
+
+// NewCMSReadOnlyDB initializes an optional read-only connection to the Strapi CMS PostgreSQL database.
+// Returns (nil, nil) when CMS_DATABASE_URL is not configured.
+func NewCMSReadOnlyDB() (*gorm.DB, error) {
+	cmsURL := strings.TrimSpace(os.Getenv("CMS_DATABASE_URL"))
+	if cmsURL == "" {
+		log.Println("ℹ️ CMS_DATABASE_URL not set; Strapi CMS read-only connection disabled")
+		return nil, nil
+	}
+
+	config := &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Warn),
+	}
+
+	cmsDB, err := gorm.Open(postgres.Open(cmsURL), config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to Strapi CMS read-only postgres: %w", err)
+	}
+
+	sqlDB, err := cmsDB.DB()
+	if err != nil {
+		return nil, err
+	}
+
+	sqlDB.SetMaxIdleConns(2)
+	sqlDB.SetMaxOpenConns(10)
+	sqlDB.SetConnMaxLifetime(time.Hour)
+
+	if err := sqlDB.Ping(); err != nil {
+		return nil, fmt.Errorf("failed to ping Strapi CMS read-only postgres: %w", err)
+	}
+
+	log.Println("✅ Strapi CMS Read-Only PostgreSQL connection established")
+	return cmsDB, nil
+}

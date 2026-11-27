@@ -41,10 +41,16 @@ func main() {
 		log.Println("⚠️  No .env file found, relying on system environment variables")
 	}
 
-	// 1. DB Connection
+	// 1. DB Connection (Primary: Common Student DB - Read/Write)
 	db, err := database.NewPostgresDB()
 	if err != nil {
 		log.Fatalf("❌ Database initialization failed: %v", err)
+	}
+
+	// 1b. Secondary DB Connection (Strapi CMS DB - Read-Only)
+	cmsDB, cmsErr := database.NewCMSReadOnlyDB()
+	if cmsErr != nil {
+		log.Printf("⚠️ Strapi CMS Read-Only DB initialization warning: %v", cmsErr)
 	}
 
 	// 2. Migrations (Run in background to guarantee instant Heroku port binding)
@@ -136,7 +142,20 @@ func main() {
 
 		// 1. Health Check
 		v1.GET("/health", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"status": "up", "database": "connected", "time": time.Now().Format(time.RFC3339)})		
+			cmsStatus := "not_configured"
+			if cmsDB != nil {
+				if sqlDB, err := cmsDB.DB(); err == nil && sqlDB.Ping() == nil {
+					cmsStatus = "connected"
+				} else {
+					cmsStatus = "disconnected"
+				}
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"status":       "up",
+				"database":     "connected",
+				"cms_database": cmsStatus,
+				"time":         time.Now().Format(time.RFC3339),
+			})
 		})
 
 		// 2. Pre-Warm / Wakeup Endpoint (Public)
