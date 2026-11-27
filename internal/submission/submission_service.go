@@ -11,20 +11,34 @@ import (
 )
 
 type Service struct {
-	db *gorm.DB
+	db          *gorm.DB
+	quizService *quiz.Service
 }
 
 func NewService(db *gorm.DB) *Service {
 	return &Service{db: db}
 }
 
+// SetQuizService attaches the quiz service so submissions grade and hydrate quiz metadata from the Strapi CMS DB when configured.
+func (s *Service) SetQuizService(qs *quiz.Service) {
+	s.quizService = qs
+}
+
 // GradeAndSubmit calculates the score and saves the student's submission
 func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submission, error) {
 	var targetQuiz quiz.Quiz
 
-	// 1. Fetch the quiz with all questions and options
-	if err := s.db.Preload("Questions.Options").First(&targetQuiz, req.QuizID).Error; err != nil {
-		return nil, errors.New("quiz not found")
+	// 1. Fetch the quiz with all questions and options (from Strapi CMS DB when configured, else Common Student DB)
+	if s.quizService != nil {
+		q, err := s.quizService.GetStartQuiz(req.QuizID)
+		if err != nil {
+			return nil, errors.New("quiz not found")
+		}
+		targetQuiz = *q
+	} else {
+		if err := s.db.Preload("Questions.Options").First(&targetQuiz, req.QuizID).Error; err != nil {
+			return nil, errors.New("quiz not found")
+		}
 	}
 
 	// 2. Build a memory map for instant O(1) Question lookups
@@ -104,12 +118,19 @@ func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submissio
 // GetSubmissionsByUser retrieves all submissions for a given user with Quiz metadata
 func (s *Service) GetSubmissionsByUser(userID uint) ([]Submission, error) {
 	var submissions []Submission
-	err := s.db.Where("user_id = ?", userID).
-		Preload("Quiz").
-		Order("id desc").
-		Find(&submissions).Error
-	if err != nil {
+	query := s.db.Where("user_id = ?", userID).Order("id desc")
+	if s.quizService == nil {
+		query = query.Preload("Quiz")
+	}
+	if err := query.Find(&submissions).Error; err != nil {
 		return nil, err
+	}
+	if s.quizService != nil {
+		for i := range submissions {
+			if q, err := s.quizService.GetStartQuiz(submissions[i].QuizID); err == nil && q != nil {
+				submissions[i].Quiz = q
+			}
+		}
 	}
 	return submissions, nil
 }

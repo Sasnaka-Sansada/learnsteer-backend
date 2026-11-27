@@ -91,8 +91,9 @@ func main() {
 	quizService.SetCMSDB(cmsDB)
 	quizHandler := quiz.NewHandler(quizService)
 
-	// Submission Module
+	// Submission Module (grades & hydrates quiz metadata from Strapi CMS DB via quizService; stores submissions/answers in Common Student DB)
 	submissionService := submission.NewService(db)
+	submissionService.SetQuizService(quizService)
 	submissionHandler := submission.NewHandler(submissionService)
 
 	// Lesson Module (reads subjects/units/lessons/notes/resources from Strapi CMS DB when configured; progress/Q&A from Common Student DB)
