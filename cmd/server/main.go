@@ -86,16 +86,18 @@ func main() {
 	authService := auth.NewService(db)
 	authHandler := auth.NewHandler(authService)
 
-	// Quiz Module
+	// Quiz Module (reads quizzes/questions/options from Strapi CMS DB when configured; attempts/leaderboards from Common Student DB)
 	quizService := quiz.NewService(db)
+	quizService.SetCMSDB(cmsDB)
 	quizHandler := quiz.NewHandler(quizService)
 
 	// Submission Module
 	submissionService := submission.NewService(db)
 	submissionHandler := submission.NewHandler(submissionService)
 
-	// Lesson Module
+	// Lesson Module (reads subjects/units/lessons/notes/resources from Strapi CMS DB when configured; progress/Q&A from Common Student DB)
 	lessonService := lesson.NewService(db)
+	lessonService.SetCMSDB(cmsDB)
 	lessonHandler := lesson.NewHandler(lessonService)
 
 	// Dashboard Module

@@ -13,6 +13,7 @@ import (
 // Service defines the methods our handler will use
 type Service struct {
 	db    *gorm.DB
+	cmsDB *gorm.DB
 	cache *cache.Cache
 }
 
@@ -43,6 +44,9 @@ func (s *Service) CreateQuiz(quiz *Quiz) error {
 // Optimization: We use Preload("Questions") to fetch everything in one go.
 // Note: Since 'CorrectAnswer' has `json:"-"` in models.go, it won't be sent to frontend.
 func (s *Service) GetStartQuiz(id uint) (*Quiz, error) {
+	if s.cmsDB != nil {
+		return s.getStartQuizFromCMS(id)
+	}
 	cacheKey := fmt.Sprintf("quiz_start_%d", id)
 
 	// Check the In-Memory Cache first
@@ -74,6 +78,9 @@ func (s *Service) GetStartQuiz(id uint) (*Quiz, error) {
 
 // ListQuizzes fetches quizzes with pagination, medium filtering, and visibility isolation
 func (s *Service) ListQuizzes(page, limit int, medium string, stream string, onlyVisible bool) ([]Quiz, int64, error) {
+	if s.cmsDB != nil {
+		return s.listQuizzesFromCMS(page, limit, medium, stream, onlyVisible)
+	}
 	// 1. THE ISOLATED CACHE KEY
 	// By appending '%t' (the boolean for onlyVisible), we physically create two separate
 	// memory blocks: one for students (v:true) and one for ss_members (v:false)
@@ -157,6 +164,9 @@ func (s *Service) DeleteQuiz(quizID uint) error {
 // It uses Preload to automatically fetch the associated multiple-choice options
 // so the frontend has everything it needs to render the test.
 func (s *Service) GetQuestionsByQuizID(quizID uint) ([]Question, error) {
+	if s.cmsDB != nil {
+		return s.getQuestionsByQuizIDFromCMS(quizID)
+	}
 	var questions []Question
 
 	// We query the questions table where the foreign key matches the quizID.

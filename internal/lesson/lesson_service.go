@@ -13,7 +13,8 @@ import (
 
 // Service provides methods to query and manage lessons and educational content
 type Service struct {
-	db *gorm.DB
+	db    *gorm.DB
+	cmsDB *gorm.DB
 }
 
 // NewService initializes a new lesson service
@@ -23,6 +24,9 @@ func NewService(db *gorm.DB) *Service {
 
 // ListSubjects retrieves subjects filtered by stream and medium, calculating user progress
 func (s *Service) ListSubjects(stream, medium string, userID uint) ([]SubjectSummaryDTO, error) {
+	if s.cmsDB != nil {
+		return s.listSubjectsFromCMS(stream, medium, userID)
+	}
 	var subjects []Subject
 
 	query := s.db.Model(&Subject{})
@@ -106,6 +110,9 @@ func (s *Service) GetStreamIslandRank(userID uint) int {
 
 // GetSubjectUnits returns the units and nested lessons for a subject, with user completion tracking
 func (s *Service) GetSubjectUnits(subjectID uint, userID uint) ([]UnitSummaryDTO, error) {
+	if s.cmsDB != nil {
+		return s.getSubjectUnitsFromCMS(subjectID, userID)
+	}
 	var sub Subject
 	if err := s.db.First(&sub, subjectID).Error; err != nil {
 		return nil, errors.New("subject not found")
@@ -196,6 +203,9 @@ func (s *Service) GetSubjectUnits(subjectID uint, userID uint) ([]UnitSummaryDTO
 
 // GetLessonListOverview builds the full lesson list page payload including units, syllabus lessons, and sidebar widgets
 func (s *Service) GetLessonListOverview(subjectID uint, userID uint, stream, medium string) (*LessonListPageDTO, error) {
+	if s.cmsDB != nil {
+		return s.getLessonListOverviewFromCMS(subjectID, userID, stream, medium)
+	}
 	var sub Subject
 	if subjectID > 0 {
 		if err := s.db.First(&sub, subjectID).Error; err != nil {
@@ -280,6 +290,9 @@ func (s *Service) GetLessonListOverview(subjectID uint, userID uint, stream, med
 
 // GetLessonDetail fetches the full player context (video, notes, resources, and progress)
 func (s *Service) GetLessonDetail(lessonID uint, userID uint) (*LessonDetailDTO, error) {
+	if s.cmsDB != nil {
+		return s.getLessonDetailFromCMS(lessonID, userID)
+	}
 	var lesson Lesson
 
 	err := s.db.Where("id = ?", lessonID).
