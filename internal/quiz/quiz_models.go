@@ -26,6 +26,8 @@ type Quiz struct {
 	ReleaseDate      *time.Time `json:"release_date"`       // When it opens
 	EndDate          *time.Time `json:"end_date"`           // When it closes
 	MarkingSchemeURL string     `json:"marking_scheme_url"` // Cloudinary PDF link (Wiwarana)
+	Wiwarana         string     `gorm:"-" json:"wiwarana,omitempty"`
+	WiwaranaURL      string     `gorm:"-" json:"wiwarana_url,omitempty"`
 	SubjectID        *uint      `gorm:"index" json:"subject_id,omitempty"`
 	UnitID           *uint      `gorm:"index" json:"unit_id,omitempty"`
 	IsMock           bool       `gorm:"default:false" json:"is_mock"`
@@ -52,8 +54,9 @@ type Question struct {
 	// Content
 	TextMarkdown string `gorm:"type:text" json:"text_markdown"` // "What is **velocity**?"
 	ImageURL     string `json:"image_url,omitempty"`            // Optional diagram
-	Explanation  string `gorm:"type:text" json:"explanation,omitempty"`
-	UnitName     string `json:"unit_name,omitempty"`
+	Explanation      string `gorm:"type:text" json:"explanation,omitempty"`
+	WiwaranaImageURL string `gorm:"-" json:"wiwarana_image_url,omitempty"`
+	UnitName         string `json:"unit_name,omitempty"`
 	OrderIndex   int    `gorm:"default:0" json:"order_index"`
 
 	Options []Option `json:"options" gorm:"foreignKey:QuestionID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`

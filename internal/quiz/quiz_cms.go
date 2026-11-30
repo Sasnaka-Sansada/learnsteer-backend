@@ -25,6 +25,7 @@ type cmsQuizRow struct {
 	ReleaseDate      *time.Time `gorm:"column:release_date"`
 	EndDate          *time.Time `gorm:"column:end_date"`
 	MarkingSchemeURL string     `gorm:"column:marking_scheme_url"`
+	Wiwarana         string     `gorm:"column:wiwarana"`
 	WiwaranaURL      string     `gorm:"column:wiwarana_url"`
 	SubjectID        *uint      `gorm:"column:subject_id"`
 	UnitID           *uint      `gorm:"column:unit_id"`
@@ -32,14 +33,15 @@ type cmsQuizRow struct {
 }
 
 type cmsQuestionRow struct {
-	ID          uint   `gorm:"column:id"`
-	Type        string `gorm:"column:type"`
-	Text        string `gorm:"column:text"`
-	Explanation string `gorm:"column:explanation"`
-	UnitName    string `gorm:"column:unit_name"`
-	Points      int    `gorm:"column:points"`
-	OrderIndex  int    `gorm:"column:order"`
-	ImageURL    string `gorm:"column:image_url"`
+	ID               uint   `gorm:"column:id"`
+	Type             string `gorm:"column:type"`
+	Text             string `gorm:"column:text"`
+	Explanation      string `gorm:"column:explanation"`
+	WiwaranaImageURL string `gorm:"column:wiwarana_image_url"`
+	UnitName         string `gorm:"column:unit_name"`
+	Points           int    `gorm:"column:points"`
+	OrderIndex       int    `gorm:"column:order"`
+	ImageURL         string `gorm:"column:image_url"`
 }
 
 type cmsOptionRow struct {
@@ -82,6 +84,8 @@ func mapCMSQuizRow(r cmsQuizRow) Quiz {
 		ReleaseDate:      r.ReleaseDate,
 		EndDate:          r.EndDate,
 		MarkingSchemeURL: markingURL,
+		Wiwarana:         r.Wiwarana,
+		WiwaranaURL:      r.WiwaranaURL,
 		SubjectID:        r.SubjectID,
 		UnitID:           r.UnitID,
 		IsMock:           r.IsMock,
@@ -93,9 +97,9 @@ func (s *Service) getQuestionsByQuizIDFromCMS(quizID uint) ([]Question, error) {
 	var qRows []cmsQuestionRow
 	if err := s.cmsDB.Raw(`
 		SELECT q.id, COALESCE(q.type, 'mcq') AS type, COALESCE(q.text, '') AS text,
-		       COALESCE(q.explanation, '') AS explanation, COALESCE(q.unit_name, '') AS unit_name,
-		       COALESCE(q.points, 1) AS points, COALESCE(q."order", 0) AS "order",
-		       COALESCE(q.image_url, '') AS image_url
+		       COALESCE(q.explanation, '') AS explanation, COALESCE(q.wiwarana_image_url, '') AS wiwarana_image_url,
+		       COALESCE(q.unit_name, '') AS unit_name, COALESCE(q.points, 1) AS points,
+		       COALESCE(q."order", 0) AS "order", COALESCE(q.image_url, '') AS image_url
 		FROM components_quiz_questions q
 		JOIN ls_quizzes_cmps c ON c.cmp_id = q.id
 		WHERE c.entity_id = ? AND c.field = 'questions'
@@ -147,9 +151,10 @@ func (s *Service) getQuestionsByQuizIDFromCMS(quizID uint) ([]Question, error) {
 			QuizID:       quizID,
 			Type:         qType,
 			TextMarkdown: qr.Text,
-			ImageURL:     qr.ImageURL,
-			Explanation:  qr.Explanation,
-			UnitName:     qr.UnitName,
+			ImageURL:         qr.ImageURL,
+			Explanation:      qr.Explanation,
+			WiwaranaImageURL: qr.WiwaranaImageURL,
+			UnitName:         qr.UnitName,
 			OrderIndex:   qr.OrderIndex,
 			Points:       qr.Points,
 			Options:      optsByQuestion[qr.ID],
@@ -171,7 +176,8 @@ func (s *Service) getStartQuizFromCMS(id uint) (*Quiz, error) {
 		       COALESCE(q.medium, 'Sinhala') AS medium, q.streams, COALESCE(q.is_mock, false) AS is_mock,
 		       COALESCE(q.session_number, 1) AS session_number, COALESCE(q.duration_min, 0) AS duration_min,
 		       q.release_date, q.end_date, COALESCE(q.marking_scheme_url, '') AS marking_scheme_url,
-		       COALESCE(q.wiwarana_url, '') AS wiwarana_url, qs.subject_id, qu.unit_id, q.published_at
+		       COALESCE(q.wiwarana, '') AS wiwarana, COALESCE(q.wiwarana_url, '') AS wiwarana_url,
+		       qs.subject_id, qu.unit_id, q.published_at
 		FROM ls_quizzes q
 		LEFT JOIN ls_quizzes_subject_lnk qs ON qs.quiz_id = q.id
 		LEFT JOIN ls_quizzes_unit_lnk qu ON qu.quiz_id = q.id
@@ -232,7 +238,8 @@ func (s *Service) listQuizzesFromCMS(page, limit int, medium string, stream stri
 		       COALESCE(q.medium, 'Sinhala') AS medium, q.streams, COALESCE(q.is_mock, false) AS is_mock,
 		       COALESCE(q.session_number, 1) AS session_number, COALESCE(q.duration_min, 0) AS duration_min,
 		       q.release_date, q.end_date, COALESCE(q.marking_scheme_url, '') AS marking_scheme_url,
-		       COALESCE(q.wiwarana_url, '') AS wiwarana_url, qs.subject_id, qu.unit_id, q.published_at
+		       COALESCE(q.wiwarana, '') AS wiwarana, COALESCE(q.wiwarana_url, '') AS wiwarana_url,
+		       qs.subject_id, qu.unit_id, q.published_at
 		FROM ls_quizzes q
 		LEFT JOIN ls_quizzes_subject_lnk qs ON qs.quiz_id = q.id
 		LEFT JOIN ls_quizzes_unit_lnk qu ON qu.quiz_id = q.id

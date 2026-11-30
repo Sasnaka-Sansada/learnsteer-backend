@@ -115,20 +115,59 @@ func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submissio
 	return &submission, nil
 }
 
-// GetSubmissionsByUser retrieves all submissions for a given user with Quiz metadata
+// GetSubmissionsByUser retrieves all submissions for a given user with Quiz metadata,
+// student answers, correct answer(s), and per-question Wiwarana from the Strapi CMS DB.
 func (s *Service) GetSubmissionsByUser(userID uint) ([]Submission, error) {
 	var submissions []Submission
-	query := s.db.Where("user_id = ?", userID).Order("id desc")
+	query := s.db.Where("user_id = ?", userID).Preload("Answers").Order("id desc")
 	if s.quizService == nil {
-		query = query.Preload("Quiz")
+		query = query.Preload("Quiz").Preload("Quiz.Questions.Options")
 	}
 	if err := query.Find(&submissions).Error; err != nil {
 		return nil, err
 	}
-	if s.quizService != nil {
-		for i := range submissions {
+
+	for i := range submissions {
+		if s.quizService != nil {
 			if q, err := s.quizService.GetStartQuiz(submissions[i].QuizID); err == nil && q != nil {
 				submissions[i].Quiz = q
+			}
+		}
+
+		if submissions[i].Quiz == nil {
+			continue
+		}
+
+		questionsMap := make(map[uint]quiz.Question, len(submissions[i].Quiz.Questions))
+		for _, q := range submissions[i].Quiz.Questions {
+			questionsMap[q.ID] = q
+		}
+
+		for j := range submissions[i].Answers {
+			ans := &submissions[i].Answers[j]
+			q, ok := questionsMap[ans.QuestionID]
+			if !ok {
+				continue
+			}
+
+			ans.Wiwarana = q.Explanation
+			ans.WiwaranaImageURL = q.WiwaranaImageURL
+
+			var correctOpts []CorrectOptionDTO
+			for _, opt := range q.Options {
+				if opt.IsCorrect {
+					correctOpts = append(correctOpts, CorrectOptionDTO{
+						ID:       opt.ID,
+						Text:     opt.Text,
+						ImageURL: opt.ImageURL,
+					})
+				}
+			}
+			ans.CorrectAnswers = correctOpts
+			if len(correctOpts) > 0 {
+				ans.CorrectAnswer = correctOpts[0].Text
+			} else if q.CorrectAnswer != "" {
+				ans.CorrectAnswer = q.CorrectAnswer
 			}
 		}
 	}
