@@ -379,13 +379,14 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 		Data    struct {
 			SubmissionID uint `json:"submission_id"`
 			Score        int  `json:"score"`
+			TotalMarks   int  `json:"total_marks"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &postResp); err != nil {
 		t.Fatalf("unmarshal POST response: %v", err)
 	}
-	if postResp.Data.Score != 15 {
-		t.Fatalf("expected total score 15 (10 + 5), got %d", postResp.Data.Score)
+	if postResp.Data.Score != 15 || postResp.Data.TotalMarks != 15 {
+		t.Fatalf("expected score=15 and total_marks=15, got score=%d total_marks=%d", postResp.Data.Score, postResp.Data.TotalMarks)
 	}
 
 	// 2. GET /api/v1/submissions and verify is_correct, correct_answers, wiwarana, and quiz metadata
@@ -409,8 +410,8 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 	}
 
 	sub := getResp.Data[0]
-	if sub.Score != 15 {
-		t.Errorf("expected submission score 15, got %d", sub.Score)
+	if sub.Score != 15 || sub.TotalMarks != 15 {
+		t.Errorf("expected submission score=15 and total_marks=15, got score=%d total_marks=%d", sub.Score, sub.TotalMarks)
 	}
 	if sub.QuizTitle != "Intro to Cells" || sub.Wiwarana != "Overall quiz wiwarana" || sub.WiwaranaURL != "https://cdn.example/wiwarana.pdf" {
 		t.Errorf("expected quiz-level metadata & wiwarana hydrated from CMS DB, got %+v", sub)

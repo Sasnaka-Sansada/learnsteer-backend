@@ -94,6 +94,7 @@ func (h *Handler) SubmitQuiz(c *gin.Context) {
 		"data": gin.H{
 			"submission_id": submission.ID,
 			"score":         submission.Score,
+			"total_marks":   submission.TotalMarks,
 		},
 	})
 }

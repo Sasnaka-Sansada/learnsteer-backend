@@ -85,10 +85,12 @@ func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submissio
 		}
 	}
 
-	// 2. Build a memory map for instant O(1) Question lookups
+	// 2. Build a memory map for instant O(1) Question lookups and compute total_marks
 	questionsMap := make(map[uint]quiz.Question)
+	totalMarks := 0
 	for _, q := range targetQuiz.Questions {
 		questionsMap[q.ID] = q
+		totalMarks += q.Points
 	}
 
 	// 3. Grade the student's submission
@@ -127,6 +129,7 @@ func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submissio
 		UserID:      userID,
 		QuizID:      req.QuizID,
 		Score:       totalScore,
+		TotalMarks:  totalMarks,
 		StartedAt:   startedAt,
 		CompletedAt: &completedAt,
 		Answers:     submissionAnswers,

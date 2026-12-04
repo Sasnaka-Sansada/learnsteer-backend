@@ -15,6 +15,7 @@ type Submission struct {
 	StartedAt   time.Time  `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
 	Score       int        `json:"score"`
+	TotalMarks  int        `gorm:"-" json:"total_marks,omitempty"`
 	Answers     []Answer   `json:"answers,omitempty"`
 }
 
@@ -63,6 +64,7 @@ type SubmissionResponseDTO struct {
 	Wiwarana    string                `json:"wiwarana,omitempty"`
 	WiwaranaURL string                `json:"wiwarana_url,omitempty"`
 	Score       int                   `json:"score"`
+	TotalMarks  int                   `json:"total_marks"`
 	StartedAt   time.Time             `json:"started_at"`
 	CompletedAt *time.Time            `json:"completed_at,omitempty"`
 	Answers     []SubmissionAnswerDTO `json:"answers"`
@@ -82,6 +84,11 @@ func (s Submission) ToResponseDTO() SubmissionResponseDTO {
 		dto.QuizTitle = s.Quiz.Title
 		dto.Wiwarana = s.Quiz.Wiwarana
 		dto.WiwaranaURL = s.Quiz.WiwaranaURL
+		total := 0
+		for _, q := range s.Quiz.Questions {
+			total += q.Points
+		}
+		dto.TotalMarks = total
 	}
 	for i, a := range s.Answers {
 		dto.Answers[i] = SubmissionAnswerDTO{
