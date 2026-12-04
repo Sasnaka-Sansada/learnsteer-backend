@@ -114,8 +114,13 @@ func (h *Handler) GetMySubmissions(c *gin.Context) {
 		return
 	}
 
+	response := make([]SubmissionResponseDTO, len(submissions))
+	for i, sub := range submissions {
+		response[i] = sub.ToResponseDTO()
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data":    submissions,
+		"data":    response,
 	})
 }

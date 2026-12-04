@@ -36,8 +36,64 @@ type Answer struct {
 	IsCorrect bool `json:"is_correct"`
 
 	// Hydrated from Strapi CMS DB on GET /submissions (never stored in Common Student DB)
+	QuestionText     string             `gorm:"-" json:"question_text,omitempty"`
 	CorrectAnswers   []CorrectOptionDTO `gorm:"-" json:"correct_answers,omitempty"`
 	CorrectAnswer    string             `gorm:"-" json:"correct_answer,omitempty"`
 	Wiwarana         string             `gorm:"-" json:"wiwarana,omitempty"`
 	WiwaranaImageURL string             `gorm:"-" json:"wiwarana_image_url,omitempty"`
+}
+
+// SubmissionAnswerDTO is the clean per-question review payload returned by GET /api/v1/submissions
+type SubmissionAnswerDTO struct {
+	QuestionID       uint               `json:"question_id"`
+	QuestionText     string             `json:"question_text,omitempty"`
+	SelectedOption   string             `json:"selected_option"`
+	IsCorrect        bool               `json:"is_correct"`
+	CorrectAnswer    string             `json:"correct_answer,omitempty"`
+	CorrectAnswers   []CorrectOptionDTO `json:"correct_answers,omitempty"`
+	Wiwarana         string             `json:"wiwarana,omitempty"`
+	WiwaranaImageURL string             `json:"wiwarana_image_url,omitempty"`
+}
+
+// SubmissionResponseDTO is the clean submission history payload returned by GET /api/v1/submissions
+type SubmissionResponseDTO struct {
+	ID          uint                  `json:"id"`
+	QuizID      uint                  `json:"quiz_id"`
+	QuizTitle   string                `json:"quiz_title,omitempty"`
+	Wiwarana    string                `json:"wiwarana,omitempty"`
+	WiwaranaURL string                `json:"wiwarana_url,omitempty"`
+	Score       int                   `json:"score"`
+	StartedAt   time.Time             `json:"started_at"`
+	CompletedAt *time.Time            `json:"completed_at,omitempty"`
+	Answers     []SubmissionAnswerDTO `json:"answers"`
+}
+
+// ToResponseDTO converts a Submission into the clean API response shape.
+func (s Submission) ToResponseDTO() SubmissionResponseDTO {
+	dto := SubmissionResponseDTO{
+		ID:          s.ID,
+		QuizID:      s.QuizID,
+		Score:       s.Score,
+		StartedAt:   s.StartedAt,
+		CompletedAt: s.CompletedAt,
+		Answers:     make([]SubmissionAnswerDTO, len(s.Answers)),
+	}
+	if s.Quiz != nil {
+		dto.QuizTitle = s.Quiz.Title
+		dto.Wiwarana = s.Quiz.Wiwarana
+		dto.WiwaranaURL = s.Quiz.WiwaranaURL
+	}
+	for i, a := range s.Answers {
+		dto.Answers[i] = SubmissionAnswerDTO{
+			QuestionID:       a.QuestionID,
+			QuestionText:     a.QuestionText,
+			SelectedOption:   a.SelectedOption,
+			IsCorrect:        a.IsCorrect,
+			CorrectAnswer:    a.CorrectAnswer,
+			CorrectAnswers:   a.CorrectAnswers,
+			Wiwarana:         a.Wiwarana,
+			WiwaranaImageURL: a.WiwaranaImageURL,
+		}
+	}
+	return dto
 }

@@ -398,8 +398,8 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 	}
 
 	var getResp struct {
-		Success bool         `json:"success"`
-		Data    []Submission `json:"data"`
+		Success bool                    `json:"success"`
+		Data    []SubmissionResponseDTO `json:"data"`
 	}
 	if err := json.Unmarshal(getW.Body.Bytes(), &getResp); err != nil {
 		t.Fatalf("unmarshal GET response: %v", err)
@@ -412,8 +412,8 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 	if sub.Score != 15 {
 		t.Errorf("expected submission score 15, got %d", sub.Score)
 	}
-	if sub.Quiz == nil || sub.Quiz.Wiwarana != "Overall quiz wiwarana" || sub.Quiz.WiwaranaURL != "https://cdn.example/wiwarana.pdf" {
-		t.Errorf("expected quiz-level wiwarana hydrated from CMS DB, got %+v", sub.Quiz)
+	if sub.QuizTitle != "Intro to Cells" || sub.Wiwarana != "Overall quiz wiwarana" || sub.WiwaranaURL != "https://cdn.example/wiwarana.pdf" {
+		t.Errorf("expected quiz-level metadata & wiwarana hydrated from CMS DB, got %+v", sub)
 	}
 	if len(sub.Answers) != 2 {
 		t.Fatalf("expected 2 answers, got %d", len(sub.Answers))

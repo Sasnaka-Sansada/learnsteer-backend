@@ -174,6 +174,7 @@ func (s *Service) GetSubmissionsByUser(userID uint) ([]Submission, error) {
 				continue
 			}
 
+			ans.QuestionText = q.TextMarkdown
 			ans.Wiwarana = q.Explanation
 			ans.WiwaranaImageURL = q.WiwaranaImageURL
 
