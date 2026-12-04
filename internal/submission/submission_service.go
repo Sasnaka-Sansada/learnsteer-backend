@@ -24,6 +24,50 @@ func (s *Service) SetQuizService(qs *quiz.Service) {
 	s.quizService = qs
 }
 
+// evaluateAnswer checks whether a student's selected option is correct for a given question.
+// Supports:
+//  1. Numeric option DB ID (e.g. "563")
+//  2. Option letter (e.g. "a", "A", "b", "c", "d") mapped to q.Options[idx]
+//  3. Exact option text match (case-insensitive, trimmed)
+//  4. Direct q.CorrectAnswer fallback (for text/short-answer questions without options)
+func evaluateAnswer(q quiz.Question, selectedOption string) bool {
+	selected := strings.TrimSpace(selectedOption)
+	if selected == "" {
+		return false
+	}
+
+	// 1. Numeric option ID match (frontend DB-ID mode)
+	if optID, err := strconv.ParseUint(selected, 10, 64); err == nil {
+		for _, opt := range q.Options {
+			if opt.ID == uint(optID) {
+				return opt.IsCorrect
+			}
+		}
+	}
+
+	selectedLower := strings.ToLower(selected)
+
+	// 2. Single-letter MCQ index match ("a" -> 0, "b" -> 1, ...)
+	if len(selectedLower) == 1 && selectedLower[0] >= 'a' && selectedLower[0] <= 'z' && len(q.Options) > 0 {
+		idx := int(selectedLower[0] - 'a')
+		if idx >= 0 && idx < len(q.Options) {
+			return q.Options[idx].IsCorrect
+		}
+		return false
+	}
+
+	// 3. Option text match (case-insensitive)
+	for _, opt := range q.Options {
+		if strings.ToLower(strings.TrimSpace(opt.Text)) == selectedLower {
+			return opt.IsCorrect
+		}
+	}
+
+	// 4. Fallback to q.CorrectAnswer (e.g. short-answer or legacy letter-only questions)
+	correctLower := strings.ToLower(strings.TrimSpace(q.CorrectAnswer))
+	return correctLower != "" && selectedLower == correctLower
+}
+
 // GradeAndSubmit calculates the score and saves the student's submission
 func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submission, error) {
 	var targetQuiz quiz.Quiz
@@ -55,29 +99,9 @@ func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submissio
 		isCorrect := false
 
 		if q, exists := questionsMap[studentAnswer.QuestionID]; exists {
-			selected := strings.TrimSpace(studentAnswer.SelectedOption)
-
-			// Build a map of optionID -> IsCorrect for this question
-			optionCorrectMap := make(map[uint]bool)
-			for _, opt := range q.Options {
-				optionCorrectMap[opt.ID] = opt.IsCorrect
-			}
-
-			// Try to parse selected_option as a numeric option ID (frontend sends DB IDs)
-			if optID, err := strconv.ParseUint(selected, 10, 64); err == nil {
-				// Frontend mode: "563" → look up IsCorrect by option ID
-				if correct, found := optionCorrectMap[uint(optID)]; found && correct {
-					isCorrect = true
-					totalScore += q.Points
-				}
-			} else {
-				// Test/API mode: "b" → compare against CorrectAnswer letter
-				selectedLower := strings.ToLower(selected)
-				correctLower := strings.ToLower(strings.TrimSpace(q.CorrectAnswer))
-				if selectedLower != "" && selectedLower == correctLower {
-					isCorrect = true
-					totalScore += q.Points
-				}
+			if evaluateAnswer(q, studentAnswer.SelectedOption) {
+				isCorrect = true
+				totalScore += q.Points
 			}
 		}
 

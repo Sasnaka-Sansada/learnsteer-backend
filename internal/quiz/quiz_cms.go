@@ -146,18 +146,27 @@ func (s *Service) getQuestionsByQuizIDFromCMS(quizID uint) ([]Question, error) {
 		if qr.Type != "mcq" && qr.Type != "" {
 			qType = TypeText
 		}
+		opts := optsByQuestion[qr.ID]
+		correctLetter := ""
+		for idx, o := range opts {
+			if o.IsCorrect && idx < 26 {
+				correctLetter = string(rune('a' + idx))
+				break
+			}
+		}
 		questions[i] = Question{
-			ID:           qr.ID,
-			QuizID:       quizID,
-			Type:         qType,
-			TextMarkdown: qr.Text,
+			ID:               qr.ID,
+			QuizID:           quizID,
+			Type:             qType,
+			TextMarkdown:     qr.Text,
 			ImageURL:         qr.ImageURL,
 			Explanation:      qr.Explanation,
 			WiwaranaImageURL: qr.WiwaranaImageURL,
 			UnitName:         qr.UnitName,
-			OrderIndex:   qr.OrderIndex,
-			Points:       qr.Points,
-			Options:      optsByQuestion[qr.ID],
+			OrderIndex:       qr.OrderIndex,
+			Points:           qr.Points,
+			CorrectAnswer:    correctLetter,
+			Options:          opts,
 		}
 	}
 
