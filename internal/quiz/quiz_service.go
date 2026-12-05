@@ -40,6 +40,27 @@ func (s *Service) CreateQuiz(quiz *Quiz) error {
 	return err
 }
 
+// cloneQuiz returns a deep copy of a Quiz (including Questions and Options slices)
+// so callers (e.g. StartQuiz stripping answer keys) cannot mutate the cached object.
+func cloneQuiz(src *Quiz) *Quiz {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Questions != nil {
+		cp.Questions = make([]Question, len(src.Questions))
+		for i, q := range src.Questions {
+			cpQ := q
+			if q.Options != nil {
+				cpQ.Options = make([]Option, len(q.Options))
+				copy(cpQ.Options, q.Options)
+			}
+			cp.Questions[i] = cpQ
+		}
+	}
+	return &cp
+}
+
 // GetStartQuiz fetches the FULL quiz with all questions for the "Start" endpoint.
 // Optimization: We use Preload("Questions") to fetch everything in one go.
 // Note: Since 'CorrectAnswer' has `json:"-"` in models.go, it won't be sent to frontend.
@@ -51,9 +72,8 @@ func (s *Service) GetStartQuiz(id uint) (*Quiz, error) {
 
 	// Check the In-Memory Cache first
 	if cachedData, found := s.cache.Get(cacheKey); found {
-		// Cache HIT! Cast the interface back to a Quiz pointer
-		// This skips the database completely and returns in microseconds
-		return cachedData.(*Quiz), nil
+		// Cache HIT! Return a deep copy so callers cannot mutate the cached quiz.
+		return cloneQuiz(cachedData.(*Quiz)), nil
 	}
 
 	var quiz Quiz
@@ -73,7 +93,7 @@ func (s *Service) GetStartQuiz(id uint) (*Quiz, error) {
 
 	s.cache.Set(cacheKey, &quiz, cache.DefaultExpiration)
 
-	return &quiz, nil
+	return cloneQuiz(&quiz), nil
 }
 
 // ListQuizzes fetches quizzes with pagination, medium filtering, and visibility isolation

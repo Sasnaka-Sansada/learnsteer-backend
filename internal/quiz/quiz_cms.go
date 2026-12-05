@@ -176,7 +176,7 @@ func (s *Service) getQuestionsByQuizIDFromCMS(quizID uint) ([]Question, error) {
 func (s *Service) getStartQuizFromCMS(id uint) (*Quiz, error) {
 	cacheKey := fmt.Sprintf("cms_quiz_start_%d", id)
 	if cachedData, found := s.cache.Get(cacheKey); found {
-		return cachedData.(*Quiz), nil
+		return cloneQuiz(cachedData.(*Quiz)), nil
 	}
 
 	var row cmsQuizRow
@@ -208,7 +208,7 @@ func (s *Service) getStartQuizFromCMS(id uint) (*Quiz, error) {
 	quiz.Questions = questions
 
 	s.cache.Set(cacheKey, &quiz, cache.DefaultExpiration)
-	return &quiz, nil
+	return cloneQuiz(&quiz), nil
 }
 
 func (s *Service) listQuizzesFromCMS(page, limit int, medium string, stream string, onlyVisible bool) ([]Quiz, int64, error) {

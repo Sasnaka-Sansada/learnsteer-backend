@@ -344,6 +344,7 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 	// Wire services identically to cmd/server/main.go
 	quizService := quiz.NewService(studentDB)
 	quizService.SetCMSDB(cmsDB)
+	quizHandler := quiz.NewHandler(quizService)
 	subService := NewService(studentDB)
 	subService.SetQuizService(quizService)
 	handler := NewHandler(subService)
@@ -354,8 +355,19 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 		c.Set("userID", uint(42))
 		c.Next()
 	})
+	router.GET("/api/v1/quizzes/:id/start", quizHandler.StartQuiz)
 	router.POST("/api/v1/submissions", handler.SubmitQuiz)
 	router.GET("/api/v1/submissions", handler.GetMySubmissions)
+
+	// 0. Call GET /api/v1/quizzes/21/start FIRST (simulating a student starting the quiz).
+	// This MUST strip answer keys from the student response WITHOUT mutating the cached quiz
+	// used later by POST /api/v1/submissions and GET /api/v1/submissions!
+	startReq, _ := http.NewRequest("GET", "/api/v1/quizzes/21/start", nil)
+	startW := httptest.NewRecorder()
+	router.ServeHTTP(startW, startReq)
+	if startW.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/quizzes/21/start expected 200, got %d: %s", startW.Code, startW.Body.String())
+	}
 
 	// 1. POST /api/v1/submissions with uppercase letter "A" (for Q67) and numeric option ID "505" (for Q68)
 	payload := SubmitQuizPayload{
