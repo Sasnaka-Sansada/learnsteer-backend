@@ -112,6 +112,7 @@ type UpdateStudentDTO struct {
 	DateOfBirth    string
 	Gender         string
 	GuardianPhone  string
+	Picture        string
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +244,11 @@ func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 	}
 	if dto.GuardianPhone != "" {
 		updates["guardian_phone"] = dto.GuardianPhone
+	}
+	if dto.Picture != "" {
+		// User-uploaded profile pictures require platform admin approval before going live
+		updates["pending_picture"] = dto.Picture
+		updates["picture_status"] = "pending"
 	}
 
 	if len(updates) == 0 {

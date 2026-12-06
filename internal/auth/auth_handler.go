@@ -50,6 +50,7 @@ type UpdateStudentRequest struct {
 	DateOfBirth    string      `json:"date_of_birth"`
 	Gender         string      `json:"gender"`
 	GuardianPhone  string      `json:"guardian_phone"`
+	Picture        string      `json:"picture"`
 }
 
 // LoginRequest accepts Nickname, Email, or NIC as the identifier
@@ -279,6 +280,7 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 		DateOfBirth:    req.DateOfBirth,
 		Gender:         req.Gender,
 		GuardianPhone:  req.GuardianPhone,
+		Picture:        req.Picture,
 	}
 
 	// 4. Call Service Logic
@@ -510,6 +512,8 @@ func (h *Handler) GetMe(c *gin.Context) {
 		"gender":          user.Gender,
 		"guardian_phone":  user.GuardianPhone,
 		"picture":         user.Picture,
+		"pending_picture": user.PendingPicture,
+		"picture_status":  user.PictureStatus,
 		"role":            user.Role,
 	})
 }

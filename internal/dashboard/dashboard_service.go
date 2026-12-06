@@ -423,6 +423,15 @@ func (s *Service) getUpcomingDeadlines(stream, medium string) []UpcomingDeadline
 // GetWeeklyLeaderboard computes the top 3 students by XP earned in the last 7 days
 // (falling back to all-time XP if no weekly activity exists yet), plus the current user's standing.
 func (s *Service) GetWeeklyLeaderboard(userID uint) []LeaderboardEntryDTO {
+	return s.GetWeeklyLeaderboardWithLimit(userID, 3)
+}
+
+// GetWeeklyLeaderboardWithLimit computes up to `limit` top students by XP earned in the last 7 days
+// (falling back to all-time XP if no weekly activity exists yet), plus the current user's standing if outside top `limit`.
+func (s *Service) GetWeeklyLeaderboardWithLimit(userID uint, limit int) []LeaderboardEntryDTO {
+	if limit <= 0 {
+		limit = 3
+	}
 	weekAgo := time.Now().AddDate(0, 0, -7)
 
 	type scoreRow struct {
@@ -532,7 +541,7 @@ func (s *Service) GetWeeklyLeaderboard(userID uint) []LeaderboardEntryDTO {
 		return "Student"
 	}
 
-	entries := make([]LeaderboardEntryDTO, 0, 4)
+	entries := make([]LeaderboardEntryDTO, 0, limit+1)
 	currentIncluded := false
 
 	for idx, item := range ranked {
@@ -540,12 +549,15 @@ func (s *Service) GetWeeklyLeaderboard(userID uint) []LeaderboardEntryDTO {
 		isCurrent := item.userID == userID
 		u := userMap[item.userID]
 
-		if rank <= 3 {
+		if rank <= limit {
 			entries = append(entries, LeaderboardEntryDTO{
 				Rank:      rank,
 				UserID:    item.userID,
 				Name:      formatDisplayName(u, isCurrent),
 				Nickname:  u.Nickname,
+				Picture:   u.Picture,
+				Stream:    u.Stream,
+				District:  u.District,
 				XP:        item.xp,
 				IsCurrent: isCurrent,
 			})
@@ -558,6 +570,9 @@ func (s *Service) GetWeeklyLeaderboard(userID uint) []LeaderboardEntryDTO {
 				UserID:    item.userID,
 				Name:      formatDisplayName(u, true),
 				Nickname:  u.Nickname,
+				Picture:   u.Picture,
+				Stream:    u.Stream,
+				District:  u.District,
 				XP:        item.xp,
 				IsCurrent: true,
 			})

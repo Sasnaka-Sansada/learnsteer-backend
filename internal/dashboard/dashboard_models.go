@@ -81,6 +81,9 @@ type LeaderboardEntryDTO struct {
 	UserID    uint   `json:"user_id"`
 	Name      string `json:"name"`
 	Nickname  string `json:"nickname,omitempty"`
+	Picture   string `json:"picture,omitempty"`
+	Stream    string `json:"stream,omitempty"`
+	District  string `json:"district,omitempty"`
 	XP        int    `json:"xp"`
 	IsCurrent bool   `json:"is_current"`
 }

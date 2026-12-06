@@ -14,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 
 	// Internal Modules
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/admin"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/auth"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/dashboard"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/examshub"
@@ -115,6 +116,9 @@ func main() {
 	// Progress & Achievements Module
 	progressService := progress.NewService(db)
 	progressHandler := progress.NewHandler(progressService)
+
+	// Platform Admin Module (separate auth system)
+	adminHandler := admin.NewHandler(db)
 
 	// 4. Setup Router
 	r := gin.Default()
@@ -252,6 +256,9 @@ func main() {
 		})
 
 		// ----------------------------
+		// Platform Admin Routes (separate admin JWT auth)
+		adminHandler.RegisterRoutes(v1)
+
 		// B. Protected Routes (Login Required)
 		// ----------------------------
 		protected := v1.Group("/")

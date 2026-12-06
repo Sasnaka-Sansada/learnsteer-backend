@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -79,7 +80,14 @@ func (h *Handler) GetWeeklyLeaderboard(c *gin.Context) {
 		return
 	}
 
-	entries := h.service.GetWeeklyLeaderboard(userID)
+	limit := 50
+	if rawLimit := c.Query("limit"); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed <= 100 {
+			limit = parsed
+		}
+	}
+
+	entries := h.service.GetWeeklyLeaderboardWithLimit(userID, limit)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    entries,
