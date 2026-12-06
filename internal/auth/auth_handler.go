@@ -51,6 +51,7 @@ type UpdateStudentRequest struct {
 	Gender         string      `json:"gender"`
 	GuardianPhone  string      `json:"guardian_phone"`
 	Picture        string      `json:"picture"`
+	RemovePicture  bool        `json:"remove_picture"`
 }
 
 // LoginRequest accepts Nickname, Email, or NIC as the identifier
@@ -281,6 +282,7 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 		Gender:         req.Gender,
 		GuardianPhone:  req.GuardianPhone,
 		Picture:        req.Picture,
+		RemovePicture:  req.RemovePicture,
 	}
 
 	// 4. Call Service Logic

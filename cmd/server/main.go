@@ -77,6 +77,7 @@ func main() {
 			&lesson.PastPaper{},
 			&lesson.LessonQA{},
 			&lesson.AppConfig{},
+			&admin.FeatureEvent{},
 		); err != nil {
 			log.Printf("⚠️ Background migration warning: %v", err)
 		} else {

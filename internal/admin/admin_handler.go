@@ -2,9 +2,11 @@ package admin
 
 import (
 	"crypto/subtle"
+	"fmt"
+	"math"
 	"net/http"
 	"os"
-	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,8 +16,6 @@ import (
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/auth"
 	"gorm.io/gorm"
 )
-
-var serverStartedAt = time.Now()
 
 type Handler struct {
 	db *gorm.DB
@@ -46,6 +46,9 @@ func getAdminCredentials() (string, string) {
 }
 
 func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
+	// Public/student telemetry endpoint for feature demand tracking
+	apiV1.POST("/telemetry/feature-event", h.RecordFeatureEvent)
+
 	adminGroup := apiV1.Group("/admin")
 	{
 		adminGroup.POST("/login", h.AdminLogin)
@@ -154,95 +157,671 @@ func (h *Handler) AdminLogin(c *gin.Context) {
 	})
 }
 
+type featureEventRequest struct {
+	FeatureKey   string `json:"feature_key" binding:"required"`
+	FeatureTitle string `json:"feature_title"`
+	EventType    string `json:"event_type" binding:"required"` // "view" | "vote"
+	Route        string `json:"route"`
+	UserID       uint   `json:"user_id"`
+	Stream       string `json:"stream"`
+	Medium       string `json:"medium"`
+}
+
+func (h *Handler) RecordFeatureEvent(c *gin.Context) {
+	var req featureEventRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid telemetry payload"})
+		return
+	}
+
+	key := strings.TrimSpace(req.FeatureKey)
+	if key == "" || len(key) > 64 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "feature_key must be 1..64 characters"})
+		return
+	}
+	eventType := strings.ToLower(strings.TrimSpace(req.EventType))
+	if eventType != "view" && eventType != "vote" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "event_type must be 'view' or 'vote'"})
+		return
+	}
+
+	ev := FeatureEvent{
+		FeatureKey:   key,
+		FeatureTitle: strings.TrimSpace(req.FeatureTitle),
+		EventType:    eventType,
+		Route:        strings.TrimSpace(req.Route),
+		UserID:       req.UserID,
+		Stream:       strings.TrimSpace(req.Stream),
+		Medium:       strings.TrimSpace(req.Medium),
+	}
+	if err := h.db.Create(&ev).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to record feature event"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{"success": true})
+}
+
 type countBreakdown struct {
 	Label string `json:"label"`
 	Count int64  `json:"count"`
 }
 
+type funnelStep struct {
+	Step       string  `json:"step"`
+	Label      string  `json:"label"`
+	Count      int64   `json:"count"`
+	PctOfTotal float64 `json:"pct_of_total"`
+	DropoffPct float64 `json:"dropoff_pct"`
+}
+
+type fieldCompletionStat struct {
+	Field  string  `json:"field"`
+	Label  string  `json:"label"`
+	Filled int64   `json:"filled"`
+	Pct    float64 `json:"pct"`
+}
+
+type featureDemandItem struct {
+	Key           string `json:"key"`
+	Title         string `json:"title"`
+	Status        string `json:"status"`
+	Views         int64  `json:"views"`
+	Votes         int64  `json:"votes"`
+	UniqueUsers   int64  `json:"unique_users"`
+	SignalReason  string `json:"signal_reason"`
+	PriorityScore int    `json:"priority_score"`
+}
+
+type dailySeriesPoint struct {
+	Date        string `json:"date"`
+	Signups     int64  `json:"signups"`
+	Submissions int64  `json:"submissions"`
+}
+
+func round1(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+func pctOf(part, whole int64) float64 {
+	if whole <= 0 {
+		return 0
+	}
+	return round1(float64(part) * 100 / float64(whole))
+}
+
 func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 	now := time.Now()
 	sevenDaysAgo := now.AddDate(0, 0, -7)
+	thirtyDaysAgo := now.AddDate(0, 0, -30)
+	fourteenDaysAgo := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -13)
 	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 
-	var totalUsers, newUsers7d, newUsersToday int64
-	h.db.Model(&auth.User{}).Count(&totalUsers)
-	h.db.Model(&auth.User{}).Where("created_at >= ?", sevenDaysAgo).Count(&newUsers7d)
-	h.db.Model(&auth.User{}).Where("created_at >= ?", startOfToday).Count(&newUsersToday)
+	// Load users for accurate dialect-safe onboarding & cohort calculations
+	var users []auth.User
+	h.db.Order("created_at ASC").Find(&users)
+	totalUsers := int64(len(users))
 
-	var totalQuizzes, totalSubmissions, submissions7d int64
-	h.db.Table("quizzes").Count(&totalQuizzes)
-	h.db.Table("submissions").Count(&totalSubmissions)
-	h.db.Table("submissions").Where("created_at >= ?", sevenDaysAgo).Count(&submissions7d)
+	var newUsersToday, newUsers7d, newUsers30d int64
+	var googleUsers, passwordUsers int64
+	var contactVerifiedCount, enrichedCount int64
+	var hasStream, hasMedium, hasDistrict, hasSchool, hasALYear, hasALAttempt, hasRealPhone, hasGender, hasDOB, hasPicture int64
 
-	var activeLearners7d int64
+	userMap := make(map[uint]auth.User, len(users))
+	signupDates := make(map[string]int64, 14)
+
+	for _, u := range users {
+		userMap[u.ID] = u
+		if !u.CreatedAt.Before(startOfToday) {
+			newUsersToday++
+		}
+		if !u.CreatedAt.Before(sevenDaysAgo) {
+			newUsers7d++
+		}
+		if !u.CreatedAt.Before(thirtyDaysAgo) {
+			newUsers30d++
+		}
+		if !u.CreatedAt.Before(fourteenDaysAgo) {
+			dayKey := u.CreatedAt.Format("2006-01-02")
+			signupDates[dayKey]++
+		}
+
+		isGoogle := strings.TrimSpace(u.GoogleID) != "" || u.PasswordHash == "OAUTH_GOOGLE"
+		if isGoogle {
+			googleUsers++
+		} else {
+			passwordUsers++
+		}
+
+		realPhone := strings.TrimSpace(u.WhatsappNumber) != "" && strings.TrimSpace(u.WhatsappNumber) != "0700000000"
+		if realPhone || isGoogle {
+			contactVerifiedCount++
+		}
+
+		if strings.TrimSpace(u.Stream) != "" && u.Stream != "N/A" {
+			hasStream++
+		}
+		if strings.TrimSpace(u.Medium) != "" && u.Medium != "N/A" {
+			hasMedium++
+		}
+		if strings.TrimSpace(u.District) != "" {
+			hasDistrict++
+		}
+		if strings.TrimSpace(u.School) != "" {
+			hasSchool++
+		}
+		if strings.TrimSpace(u.ALYear) != "" {
+			hasALYear++
+		}
+		if strings.TrimSpace(u.ALAttempt) != "" {
+			hasALAttempt++
+		}
+		if realPhone || (strings.TrimSpace(u.Phone) != "" && strings.TrimSpace(u.Phone) != "0700000000") {
+			hasRealPhone++
+		}
+		if strings.TrimSpace(u.Gender) != "" {
+			hasGender++
+		}
+		if strings.TrimSpace(u.DateOfBirth) != "" {
+			hasDOB++
+		}
+		if strings.TrimSpace(u.Picture) != "" || strings.TrimSpace(u.PendingPicture) != "" {
+			hasPicture++
+		}
+		if strings.TrimSpace(u.District) != "" && strings.TrimSpace(u.School) != "" && strings.TrimSpace(u.ALYear) != "" {
+			enrichedCount++
+		}
+	}
+
+	// Submissions & Lesson Progress for activation, retention, TTFQ, and DS distributions
+	type subSummary struct {
+		ID          uint
+		UserID      uint
+		QuizID      uint
+		Score       int
+		CreatedAt   time.Time
+		StartedAt   time.Time
+		CompletedAt *time.Time
+	}
+	var subs []subSummary
 	h.db.Table("submissions").
-		Where("created_at >= ?", sevenDaysAgo).
-		Select("COUNT(DISTINCT user_id)").
-		Scan(&activeLearners7d)
+		Select("id, user_id, quiz_id, score, created_at, started_at, completed_at").
+		Order("created_at ASC").
+		Scan(&subs)
 
-	var avgScore float64
-	h.db.Table("submissions").
-		Select("COALESCE(AVG(score), 0)").
-		Scan(&avgScore)
-
-	var completedLessons int64
+	type lessonProgSummary struct {
+		UserID        uint
+		IsCompleted   bool
+		LastWatchedAt time.Time
+	}
+	var lessonProgs []lessonProgSummary
 	h.db.Table("user_lesson_progress").
-		Where("is_completed = ?", true).
-		Count(&completedLessons)
+		Select("user_id, is_completed, last_watched_at").
+		Scan(&lessonProgs)
+
+	var totalQuizzes int64
+	h.db.Table("quizzes").Count(&totalQuizzes)
+
+	var totalAnswers, correctAnswers int64
+	h.db.Table("answers").Count(&totalAnswers)
+	h.db.Table("answers").Where("is_correct = ?", true).Count(&correctAnswers)
+
+	var qaTotal, qaUnanswered int64
+	h.db.Table("lesson_qa").Count(&qaTotal)
+	h.db.Table("lesson_qa").Where("is_answered = ?", false).Count(&qaUnanswered)
 
 	var pendingPictures int64
-	h.db.Model(&auth.User{}).
-		Where("picture_status = ? AND pending_picture <> ''", "pending").
-		Count(&pendingPictures)
+	h.db.Model(&auth.User{}).Where("picture_status = ? AND pending_picture <> ''", "pending").Count(&pendingPictures)
 
-	var streamBreakdown []countBreakdown
+	// Per-user activity maps
+	firstSubAt := make(map[uint]time.Time)
+	subCountByUser := make(map[uint]int)
+	activeDaysByUser := make(map[uint]map[string]struct{})
+	activeTodaySet := make(map[uint]struct{})
+	active7dSet := make(map[uint]struct{})
+	active30dSet := make(map[uint]struct{})
+	userQuizPair := make(map[string]int)
+
+	subDates := make(map[string]int64, 14)
+	scoreBuckets := [5]int64{} // 0-20, 21-40, 41-60, 61-80, 81-100+
+	hourBuckets := [6]int64{}  // 00-04, 04-08, 08-12, 12-16, 16-20, 20-24
+
+	var submissions7d int64
+	var scoreSum int64
+	var durationSumMin float64
+	var durationCount int64
+	var retakeCount int64
+
+	recordActiveDay := func(uid uint, ts time.Time) {
+		if uid == 0 || ts.IsZero() {
+			return
+		}
+		if _, ok := activeDaysByUser[uid]; !ok {
+			activeDaysByUser[uid] = make(map[string]struct{})
+		}
+		activeDaysByUser[uid][ts.Format("2006-01-02")] = struct{}{}
+		if !ts.Before(startOfToday) {
+			activeTodaySet[uid] = struct{}{}
+		}
+		if !ts.Before(sevenDaysAgo) {
+			active7dSet[uid] = struct{}{}
+		}
+		if !ts.Before(thirtyDaysAgo) {
+			active30dSet[uid] = struct{}{}
+		}
+		hourBuckets[(ts.Hour()/4)%6]++
+	}
+
+	for _, s := range subs {
+		subCountByUser[s.UserID]++
+		scoreSum += int64(s.Score)
+		if prev, exists := firstSubAt[s.UserID]; !exists || s.CreatedAt.Before(prev) {
+			firstSubAt[s.UserID] = s.CreatedAt
+		}
+		if !s.CreatedAt.Before(sevenDaysAgo) {
+			submissions7d++
+		}
+		if !s.CreatedAt.Before(fourteenDaysAgo) {
+			subDates[s.CreatedAt.Format("2006-01-02")]++
+		}
+		recordActiveDay(s.UserID, s.CreatedAt)
+
+		pairKey := fmt.Sprintf("%d:%d", s.UserID, s.QuizID)
+		userQuizPair[pairKey]++
+		if userQuizPair[pairKey] > 1 {
+			retakeCount++
+		}
+
+		if s.CompletedAt != nil && !s.StartedAt.IsZero() && s.CompletedAt.After(s.StartedAt) {
+			mins := s.CompletedAt.Sub(s.StartedAt).Minutes()
+			if mins > 0 && mins <= 360 {
+				durationSumMin += mins
+				durationCount++
+			}
+		}
+
+		switch {
+		case s.Score <= 20:
+			scoreBuckets[0]++
+		case s.Score <= 40:
+			scoreBuckets[1]++
+		case s.Score <= 60:
+			scoreBuckets[2]++
+		case s.Score <= 80:
+			scoreBuckets[3]++
+		default:
+			scoreBuckets[4]++
+		}
+	}
+
+	var completedLessons int64
+	lessonUserSet := make(map[uint]struct{})
+	for _, lp := range lessonProgs {
+		if lp.IsCompleted {
+			completedLessons++
+		}
+		if lp.UserID != 0 {
+			lessonUserSet[lp.UserID] = struct{}{}
+		}
+		recordActiveDay(lp.UserID, lp.LastWatchedAt)
+	}
+
+	var activatedUsers, retainedUsers int64
+	ttfqMinsList := make([]float64, 0, len(firstSubAt))
+	var ttfqWithin24h int64
+
+	for _, u := range users {
+		subCnt := subCountByUser[u.ID]
+		_, hasLesson := lessonUserSet[u.ID]
+		if subCnt > 0 || hasLesson {
+			activatedUsers++
+		}
+		if subCnt >= 2 || len(activeDaysByUser[u.ID]) >= 2 {
+			retainedUsers++
+		}
+		if firstSub, ok := firstSubAt[u.ID]; ok && !firstSub.Before(u.CreatedAt) {
+			mins := firstSub.Sub(u.CreatedAt).Minutes()
+			ttfqMinsList = append(ttfqMinsList, mins)
+			if mins <= 24*60 {
+				ttfqWithin24h++
+			}
+		}
+	}
+
+	avgTTFQ := 0.0
+	medianTTFQ := 0.0
+	if len(ttfqMinsList) > 0 {
+		sort.Float64s(ttfqMinsList)
+		sum := 0.0
+		for _, v := range ttfqMinsList {
+			sum += v
+		}
+		avgTTFQ = round1(sum / float64(len(ttfqMinsList)))
+		mid := len(ttfqMinsList) / 2
+		if len(ttfqMinsList)%2 == 0 {
+			medianTTFQ = round1((ttfqMinsList[mid-1] + ttfqMinsList[mid]) / 2)
+		} else {
+			medianTTFQ = round1(ttfqMinsList[mid])
+		}
+	}
+
+	// Build 5-step onboarding funnel with step drop-off
+	rawSteps := []struct {
+		step  string
+		label string
+		count int64
+	}{
+		{"signed_up", "Account Created", totalUsers},
+		{"contact_verified", "Contact / OAuth Verified", contactVerifiedCount},
+		{"profile_enriched", "Academic Profile Enriched", enrichedCount},
+		{"activated_first_action", "First Quiz or Lesson", activatedUsers},
+		{"retained_multi_session", "Multi-Session Retained", retainedUsers},
+	}
+	funnel := make([]funnelStep, len(rawSteps))
+	for i, st := range rawSteps {
+		dropoff := 0.0
+		if i > 0 && rawSteps[i-1].count > 0 {
+			diff := rawSteps[i-1].count - st.count
+			if diff > 0 {
+				dropoff = round1(float64(diff) * 100 / float64(rawSteps[i-1].count))
+			}
+		}
+		funnel[i] = funnelStep{
+			Step:       st.step,
+			Label:      st.label,
+			Count:      st.count,
+			PctOfTotal: pctOf(st.count, totalUsers),
+			DropoffPct: dropoff,
+		}
+	}
+
+	fieldCompletion := []fieldCompletionStat{
+		{Field: "stream", Label: "A/L Stream", Filled: hasStream, Pct: pctOf(hasStream, totalUsers)},
+		{Field: "medium", Label: "Study Medium", Filled: hasMedium, Pct: pctOf(hasMedium, totalUsers)},
+		{Field: "phone", Label: "Phone / WhatsApp", Filled: hasRealPhone, Pct: pctOf(hasRealPhone, totalUsers)},
+		{Field: "district", Label: "District", Filled: hasDistrict, Pct: pctOf(hasDistrict, totalUsers)},
+		{Field: "school", Label: "School", Filled: hasSchool, Pct: pctOf(hasSchool, totalUsers)},
+		{Field: "al_year", Label: "A/L Batch Year", Filled: hasALYear, Pct: pctOf(hasALYear, totalUsers)},
+		{Field: "al_attempt", Label: "Attempt Number", Filled: hasALAttempt, Pct: pctOf(hasALAttempt, totalUsers)},
+		{Field: "gender", Label: "Gender", Filled: hasGender, Pct: pctOf(hasGender, totalUsers)},
+		{Field: "date_of_birth", Label: "Date of Birth", Filled: hasDOB, Pct: pctOf(hasDOB, totalUsers)},
+		{Field: "profile_picture", Label: "Profile Photo", Filled: hasPicture, Pct: pctOf(hasPicture, totalUsers)},
+	}
+
+	// Device split from user_sessions
+	var userAgents []string
+	h.db.Table("user_sessions").Select("user_agent").Scan(&userAgents)
+	var mobileSessions, desktopSessions int64
+	for _, ua := range userAgents {
+		low := strings.ToLower(ua)
+		if strings.Contains(low, "mobile") || strings.Contains(low, "iphone") || strings.Contains(low, "android") || strings.Contains(low, "ipad") {
+			mobileSessions++
+		} else if strings.TrimSpace(ua) != "" {
+			desktopSessions++
+		}
+	}
+	totalDeviceSessions := mobileSessions + desktopSessions
+
+	// Feature demand telemetry aggregation
+	var events []FeatureEvent
+	h.db.Find(&events)
+	type featAgg struct {
+		title string
+		views int64
+		votes int64
+		users map[uint]struct{}
+	}
+	aggByKey := make(map[string]*featAgg)
+	for _, ev := range events {
+		agg, ok := aggByKey[ev.FeatureKey]
+		if !ok {
+			agg = &featAgg{title: ev.FeatureTitle, users: make(map[uint]struct{})}
+			aggByKey[ev.FeatureKey] = agg
+		}
+		if agg.title == "" && ev.FeatureTitle != "" {
+			agg.title = ev.FeatureTitle
+		}
+		if ev.EventType == "vote" {
+			agg.votes++
+		} else {
+			agg.views++
+		}
+		if ev.UserID != 0 {
+			agg.users[ev.UserID] = struct{}{}
+		}
+	}
+
+	overallMCQAccuracy := pctOf(correctAnswers, totalAnswers)
+	totalSubmissions := int64(len(subs))
+	retakeRate := pctOf(retakeCount, totalSubmissions)
+	unansweredQAPct := pctOf(qaUnanswered, qaTotal)
+	mobilePct := pctOf(mobileSessions, totalDeviceSessions)
+	avgQuizDuration := 0.0
+	if durationCount > 0 {
+		avgQuizDuration = round1(durationSumMin / float64(durationCount))
+	}
+	avgScore := 0.0
+	if totalSubmissions > 0 {
+		avgScore = round1(float64(scoreSum) / float64(totalSubmissions))
+	}
+
+	candidates := []struct {
+		key    string
+		title  string
+		status string
+		bonus  int
+		reason string
+	}{
+		{
+			key:    "subjects_syllabus",
+			title:  "Subjects & Video Syllabus",
+			status: "Coming Soon",
+			bonus:  boolBonus(completedLessons == 0 && totalUsers > 0, 20),
+			reason: "Core syllabus hub page traffic + video lesson demand",
+		},
+		{
+			key:    "revision_modules",
+			title:  "Smart Revision & Flashcards",
+			status: "Coming Soon",
+			bonus:  boolBonus(overallMCQAccuracy > 0 && overallMCQAccuracy < 65, 30) + boolBonus(retakeRate >= 15, 15),
+			reason: fmt.Sprintf("MCQ accuracy at %.1f%% with %.1f%% retake rate signals revision need", overallMCQAccuracy, retakeRate),
+		},
+		{
+			key:    "past_papers",
+			title:  "Past Papers & Marking Schemes",
+			status: "Coming Soon",
+			bonus:  boolBonus(totalSubmissions >= 5, 22),
+			reason: "Students practicing MCQs need full national past paper archives",
+		},
+		{
+			key:    "qa_forum",
+			title:  "Instructor Q&A & Peer Forum",
+			status: "Partial",
+			bonus:  boolBonus(qaUnanswered > 0, 25),
+			reason: fmt.Sprintf("%d unanswered lesson Q&A questions detected", qaUnanswered),
+		},
+		{
+			key:    "mobile_pwa",
+			title:  "Mobile-First & Offline Quiz Mode",
+			status: "Planned",
+			bonus:  boolBonus(mobilePct >= 60, 28),
+			reason: fmt.Sprintf("%.1f%% of student sessions originate from mobile devices", mobilePct),
+		},
+	}
+
+	featureDemand := make([]featureDemandItem, 0, len(candidates)+len(aggByKey))
+	seenKeys := make(map[string]struct{})
+	for _, cand := range candidates {
+		seenKeys[cand.key] = struct{}{}
+		agg := aggByKey[cand.key]
+		var views, votes, uniq int64
+		if agg != nil {
+			views = agg.views
+			votes = agg.votes
+			uniq = int64(len(agg.users))
+		}
+		score := int(votes*10+views*2) + cand.bonus
+		featureDemand = append(featureDemand, featureDemandItem{
+			Key:           cand.key,
+			Title:         cand.title,
+			Status:        cand.status,
+			Views:         views,
+			Votes:         votes,
+			UniqueUsers:   uniq,
+			SignalReason:  cand.reason,
+			PriorityScore: score,
+		})
+	}
+	for k, agg := range aggByKey {
+		if _, ok := seenKeys[k]; ok {
+			continue
+		}
+		title := agg.title
+		if title == "" {
+			title = k
+		}
+		featureDemand = append(featureDemand, featureDemandItem{
+			Key:           k,
+			Title:         title,
+			Status:        "Tracked",
+			Views:         agg.views,
+			Votes:         agg.votes,
+			UniqueUsers:   int64(len(agg.users)),
+			SignalReason:  "Direct student visits and priority votes",
+			PriorityScore: int(agg.votes*10 + agg.views*2),
+		})
+	}
+	sort.Slice(featureDemand, func(i, j int) bool {
+		if featureDemand[i].PriorityScore != featureDemand[j].PriorityScore {
+			return featureDemand[i].PriorityScore > featureDemand[j].PriorityScore
+		}
+		return featureDemand[i].Votes > featureDemand[j].Votes
+	})
+
+	var recommendedNext *featureDemandItem
+	if len(featureDemand) > 0 {
+		top := featureDemand[0]
+		recommendedNext = &top
+	}
+
+	// Build 14-day daily series
+	dailySeries := make([]dailySeriesPoint, 0, 14)
+	for i := 0; i < 14; i++ {
+		d := fourteenDaysAgo.AddDate(0, 0, i).Format("2006-01-02")
+		dailySeries = append(dailySeries, dailySeriesPoint{
+			Date:        d,
+			Signups:     signupDates[d],
+			Submissions: subDates[d],
+		})
+	}
+
+	// Breakdowns
+	var streamBreakdown, districtBreakdown, mediumBreakdown, alYearBreakdown, attemptBreakdown []countBreakdown
 	h.db.Model(&auth.User{}).
 		Select("CASE WHEN COALESCE(TRIM(stream), '') = '' THEN 'Unspecified' ELSE stream END as label, COUNT(*) as count").
-		Group("label").
-		Order("count DESC").
-		Limit(6).
-		Scan(&streamBreakdown)
-
-	var districtBreakdown []countBreakdown
+		Group("label").Order("count DESC").Limit(8).Scan(&streamBreakdown)
 	h.db.Model(&auth.User{}).
 		Select("CASE WHEN COALESCE(TRIM(district), '') = '' THEN 'Unspecified' ELSE district END as label, COUNT(*) as count").
-		Group("label").
-		Order("count DESC").
-		Limit(8).
-		Scan(&districtBreakdown)
+		Group("label").Order("count DESC").Limit(10).Scan(&districtBreakdown)
+	h.db.Model(&auth.User{}).
+		Select("CASE WHEN COALESCE(TRIM(medium), '') = '' THEN 'Unspecified' ELSE medium END as label, COUNT(*) as count").
+		Group("label").Order("count DESC").Scan(&mediumBreakdown)
+	h.db.Model(&auth.User{}).
+		Select("CASE WHEN COALESCE(TRIM(al_year), '') = '' THEN 'Unspecified' ELSE al_year END as label, COUNT(*) as count").
+		Group("label").Order("count DESC").Limit(6).Scan(&alYearBreakdown)
+	h.db.Model(&auth.User{}).
+		Select("CASE WHEN COALESCE(TRIM(al_attempt), '') = '' THEN 'Unspecified' ELSE al_attempt END as label, COUNT(*) as count").
+		Group("label").Order("count DESC").Scan(&attemptBreakdown)
 
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
+	dauToday := int64(len(activeTodaySet))
+	mau30d := int64(len(active30dSet))
+	stickiness := pctOf(dauToday, mau30d)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
 			"usage": gin.H{
-				"total_users":        totalUsers,
-				"new_users_7d":       newUsers7d,
-				"new_users_today":    newUsersToday,
-				"active_learners_7d": activeLearners7d,
-				"total_quizzes":      totalQuizzes,
-				"total_submissions":  totalSubmissions,
-				"submissions_7d":     submissions7d,
-				"avg_quiz_score":     avgScore,
-				"completed_lessons":  completedLessons,
-				"pending_pictures":   pendingPictures,
+				"total_users":            totalUsers,
+				"new_users_today":        newUsersToday,
+				"new_users_7d":           newUsers7d,
+				"new_users_30d":          newUsers30d,
+				"dau_today":              dauToday,
+				"active_learners_7d":     int64(len(active7dSet)),
+				"active_learners_30d":    mau30d,
+				"stickiness_dau_mau_pct": stickiness,
+				"total_quizzes":          totalQuizzes,
+				"total_submissions":      totalSubmissions,
+				"submissions_7d":         submissions7d,
+				"avg_quiz_score":         avgScore,
+				"completed_lessons":      completedLessons,
+				"lesson_qa_total":        qaTotal,
+				"lesson_qa_unanswered":   qaUnanswered,
+				"pending_pictures":       pendingPictures,
+			},
+			"onboarding": gin.H{
+				"funnel": funnel,
+				"auth_methods": gin.H{
+					"google":   googleUsers,
+					"password": passwordUsers,
+				},
+				"ttfq": gin.H{
+					"avg_minutes":              avgTTFQ,
+					"median_minutes":           medianTTFQ,
+					"converted_within_24h_pct": pctOf(ttfqWithin24h, int64(len(ttfqMinsList))),
+					"total_converted_users":    len(ttfqMinsList),
+				},
+				"field_completion": fieldCompletion,
+			},
+			"next_feature_signals": gin.H{
+				"recommended_next": recommendedNext,
+				"feature_demand":   featureDemand,
+				"learning_signals": gin.H{
+					"overall_mcq_accuracy_pct": overallMCQAccuracy,
+					"quiz_retake_rate_pct":     retakeRate,
+					"avg_quiz_duration_min":    avgQuizDuration,
+					"unanswered_qa_pct":        unansweredQAPct,
+					"mobile_traffic_pct":       mobilePct,
+					"desktop_traffic_pct":      pctOf(desktopSessions, totalDeviceSessions),
+				},
+			},
+			"data_science": gin.H{
+				"daily_series_14d": dailySeries,
+				"score_distribution": []countBreakdown{
+					{Label: "0-20", Count: scoreBuckets[0]},
+					{Label: "21-40", Count: scoreBuckets[1]},
+					{Label: "41-60", Count: scoreBuckets[2]},
+					{Label: "61-80", Count: scoreBuckets[3]},
+					{Label: "81-100+", Count: scoreBuckets[4]},
+				},
+				"study_hour_buckets": []countBreakdown{
+					{Label: "00-04", Count: hourBuckets[0]},
+					{Label: "04-08", Count: hourBuckets[1]},
+					{Label: "08-12", Count: hourBuckets[2]},
+					{Label: "12-16", Count: hourBuckets[3]},
+					{Label: "16-20", Count: hourBuckets[4]},
+					{Label: "20-24", Count: hourBuckets[5]},
+				},
 			},
 			"breakdowns": gin.H{
-				"streams":   streamBreakdown,
-				"districts": districtBreakdown,
-			},
-			"performance": gin.H{
-				"uptime_seconds":  int64(time.Since(serverStartedAt).Seconds()),
-				"goroutines":      runtime.NumGoroutine(),
-				"memory_alloc_mb": float64(mem.Alloc) / (1024 * 1024),
-				"memory_sys_mb":   float64(mem.Sys) / (1024 * 1024),
-				"go_version":      runtime.Version(),
-				"server_time":     now.Format(time.RFC3339),
+				"streams":     streamBreakdown,
+				"districts":   districtBreakdown,
+				"mediums":     mediumBreakdown,
+				"al_years":    alYearBreakdown,
+				"al_attempts": attemptBreakdown,
+				"devices": []countBreakdown{
+					{Label: "Mobile", Count: mobileSessions},
+					{Label: "Desktop", Count: desktopSessions},
+				},
 			},
 		},
 	})
+}
+
+func boolBonus(cond bool, pts int) int {
+	if cond {
+		return pts
+	}
+	return 0
 }
 
 type pendingPictureDTO struct {

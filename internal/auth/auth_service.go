@@ -113,6 +113,7 @@ type UpdateStudentDTO struct {
 	Gender         string
 	GuardianPhone  string
 	Picture        string
+	RemovePicture  bool
 }
 
 // ---------------------------------------------------------------------------
@@ -245,7 +246,11 @@ func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 	if dto.GuardianPhone != "" {
 		updates["guardian_phone"] = dto.GuardianPhone
 	}
-	if dto.Picture != "" {
+	if dto.RemovePicture {
+		updates["picture"] = ""
+		updates["pending_picture"] = ""
+		updates["picture_status"] = ""
+	} else if dto.Picture != "" {
 		// User-uploaded profile pictures require platform admin approval before going live
 		updates["pending_picture"] = dto.Picture
 		updates["picture_status"] = "pending"
