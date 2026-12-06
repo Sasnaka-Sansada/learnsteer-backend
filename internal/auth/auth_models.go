@@ -54,3 +54,20 @@ type SSOTicket struct {
 	ExpiresAt time.Time `gorm:"not null"`             // Strict 60-second expiration
 	CreatedAt time.Time
 }
+
+// UserSession stores student login and logout audit records in the common student DB.
+type UserSession struct {
+	ID          uint       `gorm:"primaryKey" json:"id"`
+	UserID      uint       `gorm:"index;not null" json:"user_id"`
+	StudentID   string     `gorm:"index;not null" json:"student_id"`
+	TokenHash   string     `gorm:"uniqueIndex;size:64;not null" json:"-"` // SHA-256 hex digest of JWT
+	LoginMethod string     `gorm:"size:32;not null;default:'password'" json:"login_method"`
+	IPAddress   string     `gorm:"size:64" json:"ip_address"`
+	UserAgent   string     `gorm:"type:text" json:"user_agent"`
+	LoginAt     time.Time  `gorm:"index;not null" json:"login_at"`
+	LogoutAt    *time.Time `gorm:"index" json:"logout_at,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	Status      string     `gorm:"size:20;index;not null;default:'active'" json:"status"` // active | logged_out
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}

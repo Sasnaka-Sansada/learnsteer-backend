@@ -18,6 +18,7 @@ import (
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/dashboard"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/examshub"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/lesson"
+	authmw "github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/database"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/middleware" // Added Middleware
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/progress"
@@ -64,6 +65,7 @@ func main() {
 			&submission.Answer{},
 			&quiz.Option{},
 			&auth.SSOTicket{},
+			&auth.UserSession{},
 			&lesson.Subject{},
 			&lesson.Unit{},
 			&lesson.Lesson{},
@@ -85,6 +87,7 @@ func main() {
 	// Auth Module
 	authService := auth.NewService(db)
 	authHandler := auth.NewHandler(authService)
+	authmw.SetTokenRevocationChecker(authService.IsTokenRevoked)
 
 	// Quiz Module (reads quizzes/questions/options from Strapi CMS DB when configured; attempts/leaderboards from Common Student DB)
 	quizService := quiz.NewService(db)

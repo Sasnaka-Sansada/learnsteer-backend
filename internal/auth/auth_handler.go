@@ -131,6 +131,7 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 			protectedAuth.GET("/me", h.GetMe)
 			protectedAuth.PUT("/update-student", h.UpdateStudent)
 			protectedAuth.PUT("/profile", h.UpdateStudent)
+			protectedAuth.POST("/logout", h.Logout)
 		}
 	}
 
@@ -189,6 +190,8 @@ func (h *Handler) CreateStudent(c *gin.Context) {
 		})
 		return
 	}
+
+	_, _ = h.service.RecordLogin(user, token, "signup", c.ClientIP(), c.Request.UserAgent())
 
 	c.JSON(http.StatusCreated, gin.H{
 		"success":    true,
@@ -312,6 +315,8 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
+	_, _ = h.service.RecordLogin(user, token, "password", c.ClientIP(), c.Request.UserAgent())
+
 	// 3. Return Token and safe user info
 	c.JSON(http.StatusOK, gin.H{
 		"token": token,
@@ -343,6 +348,8 @@ func (h *Handler) GoogleAuth(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 		return
 	}
+
+	_, _ = h.service.RecordLogin(user, token, "google", c.ClientIP(), c.Request.UserAgent())
 
 	c.JSON(http.StatusOK, gin.H{
 		"token": token,
@@ -638,6 +645,8 @@ func (h *Handler) ExchangeSSOTicket(c *gin.Context) {
 		return
 	}
 
+	_, _ = h.service.RecordLogin(user, token, "sso", c.ClientIP(), c.Request.UserAgent())
+
 	// 3. Return the token and safe user data to React
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -647,5 +656,54 @@ func (h *Handler) ExchangeSSOTicket(c *gin.Context) {
 			"nickname":   user.Nickname,
 			"role":       user.Role,
 		},
+	})
+}
+
+// Logout invalidates the caller's current Bearer JWT and records logout metadata in user_sessions.
+// Accepts an empty body (Content-Length: 0) with Content-Type: application/json.
+func (h *Handler) Logout(c *gin.Context) {
+	uid, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	var userID uint
+	switch v := uid.(type) {
+	case float64:
+		userID = uint(v)
+	case uint:
+		userID = v
+	case int:
+		userID = uint(v)
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Invalid user identity"})
+		return
+	}
+
+	rawToken, _ := c.Get("raw_token")
+	tokenStr, _ := rawToken.(string)
+	studentID, _ := c.Get("student_id")
+	studentIDStr, _ := studentID.(string)
+
+	var tokenIAT, tokenExp int64
+	if v, ok := c.Get("token_iat"); ok {
+		tokenIAT, _ = v.(int64)
+	}
+	if v, ok := c.Get("token_exp"); ok {
+		tokenExp, _ = v.(int64)
+	}
+
+	session, err := h.service.RecordLogout(userID, studentIDStr, tokenStr, c.ClientIP(), c.Request.UserAgent(), tokenIAT, tokenExp)
+	if err != nil {
+		log.Printf("⚠️ Logout failed for user %d: %v", userID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to record logout"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success":       true,
+		"message":       "Logged out successfully",
+		"logged_out_at": session.LogoutAt,
 	})
 }

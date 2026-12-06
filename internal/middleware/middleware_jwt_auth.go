@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"strings"
@@ -8,6 +10,15 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 )
+
+// tokenRevocationChecker is an optional hook (wired in main.go) that checks
+// whether a JWT (by SHA-256 hex digest) has been explicitly logged out.
+var tokenRevocationChecker func(tokenHash string) bool
+
+// SetTokenRevocationChecker registers a callback used by RequireAuth to reject logged-out tokens.
+func SetTokenRevocationChecker(fn func(tokenHash string) bool) {
+	tokenRevocationChecker = fn
+}
 
 // RequireAuth protects routes and extracts user data from the JWT
 func RequireAuth() gin.HandlerFunc {
@@ -31,10 +42,26 @@ func RequireAuth() gin.HandlerFunc {
 			return
 		}
 
-		// Extract the claims and store them in the Gin Context for the handler to use
+		// Reject tokens that have been explicitly logged out
+		if tokenRevocationChecker != nil {
+			sum := sha256.Sum256([]byte(tokenString))
+			if tokenRevocationChecker(hex.EncodeToString(sum[:])) {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Token has been logged out"})
+				return
+			}
+		}
+
+		// Store raw token and claims in Gin Context for downstream handlers (e.g. /auth/logout)
+		c.Set("raw_token", tokenString)
 		if claims, ok := token.Claims.(jwt.MapClaims); ok {
 			c.Set("user_id", claims["sub"])
 			c.Set("user_role", claims["role"])
+			if iat, ok := claims["iat"].(float64); ok {
+				c.Set("token_iat", int64(iat))
+			}
+			if exp, ok := claims["exp"].(float64); ok {
+				c.Set("token_exp", int64(exp))
+			}
 			
 			// Extract student_id (public platform identifier)
 			if studentID, ok := claims["student_id"].(string); ok {

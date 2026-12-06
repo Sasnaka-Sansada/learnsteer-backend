@@ -469,7 +469,7 @@ func (h *Handler) WakeUp(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"status":  "awake",
-		"message": "Heroku and Neon are warmed up and ready for battle.",
+		"message": "Azure is warmed up and running",
 	})
 }
 

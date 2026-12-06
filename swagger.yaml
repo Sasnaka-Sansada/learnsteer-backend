@@ -200,6 +200,25 @@ paths:
         '401':
           description: Invalid credentials
 
+  /auth/logout:
+    post:
+      tags: [Authentication & SSO]
+      summary: Student / Admin Logout
+      description: Invalidates the caller's current Bearer JWT token and records logout metadata in the `user_sessions` table. Accepts an empty body (`Content-Length: 0`).
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Logged out successfully and session recorded
+          content:
+            application/json:
+              example:
+                success: true
+                message: "Logged out successfully"
+                logged_out_at: "2026-12-06T13:20:00+05:30"
+        '401':
+          description: Missing, invalid, or already logged-out JWT token
+
   /auth/check-nic:
     post:
       tags: [Authentication & SSO]
