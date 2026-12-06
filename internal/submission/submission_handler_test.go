@@ -52,8 +52,8 @@ func setupSubmissionTestEnv() (*gin.Engine, *gorm.DB, uint, uint) {
 		c.Next()
 	})
 
-	router.POST("/submissions", handler.SubmitQuiz)
-	router.GET("/submissions", handler.GetMySubmissions)
+	router.POST("/create_submission", handler.SubmitQuiz)
+	router.GET("/get_submissions", handler.GetMySubmissions)
 
 	return router, db, testQuiz.ID, q1.ID
 }
@@ -74,7 +74,7 @@ func TestAutoGradingLogic(t *testing.T) {
 		}
 
 		body, _ := json.Marshal(payload)
-		req, _ := http.NewRequest("POST", "/submissions", bytes.NewBuffer(body))
+		req, _ := http.NewRequest("POST", "/create_submission", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
 
 		w := httptest.NewRecorder()
@@ -109,7 +109,7 @@ func TestAutoGradingLogic(t *testing.T) {
 		}
 
 		body, _ := json.Marshal(payload)
-		req, _ := http.NewRequest("POST", "/submissions", bytes.NewBuffer(body))
+		req, _ := http.NewRequest("POST", "/create_submission", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
 
 		w := httptest.NewRecorder()
@@ -140,7 +140,7 @@ func TestAutoGradingLogic(t *testing.T) {
 		}
 
 		body, _ := json.Marshal(payload)
-		req, _ := http.NewRequest("POST", "/submissions", bytes.NewBuffer(body))
+		req, _ := http.NewRequest("POST", "/create_submission", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
 
 		w := httptest.NewRecorder()
@@ -162,7 +162,7 @@ func TestAutoGradingLogic(t *testing.T) {
 	// TEST CASE 4: Get User Submissions History
 	// ---------------------------------------------------------
 	t.Run("Retrieves User Submission History", func(t *testing.T) {
-		req, _ := http.NewRequest("GET", "/submissions", nil)
+		req, _ := http.NewRequest("GET", "/get_submissions", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -356,12 +356,12 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 		c.Next()
 	})
 	router.GET("/api/v1/quizzes/:id/start", quizHandler.StartQuiz)
-	router.POST("/api/v1/submissions", handler.SubmitQuiz)
-	router.GET("/api/v1/submissions", handler.GetMySubmissions)
+	router.POST("/api/v1/create_submission", handler.SubmitQuiz)
+	router.GET("/api/v1/get_submissions", handler.GetMySubmissions)
 
 	// 0. Call GET /api/v1/quizzes/21/start FIRST (simulating a student starting the quiz).
 	// This MUST strip answer keys from the student response WITHOUT mutating the cached quiz
-	// used later by POST /api/v1/submissions and GET /api/v1/submissions!
+	// used later by POST /api/v1/create_submission and GET /api/v1/get_submissions!
 	startReq, _ := http.NewRequest("GET", "/api/v1/quizzes/21/start", nil)
 	startW := httptest.NewRecorder()
 	router.ServeHTTP(startW, startReq)
@@ -378,7 +378,7 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 		},
 	}
 	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", "/api/v1/submissions", bytes.NewBuffer(body))
+	req, _ := http.NewRequest("POST", "/api/v1/create_submission", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -402,7 +402,7 @@ func TestCMSDBSubmissionGradingAndReviewIntegration(t *testing.T) {
 	}
 
 	// 2. GET /api/v1/submissions and verify is_correct, correct_answers, wiwarana, and quiz metadata
-	getReq, _ := http.NewRequest("GET", "/api/v1/submissions", nil)
+	getReq, _ := http.NewRequest("GET", "/api/v1/get_submissions", nil)
 	getW := httptest.NewRecorder()
 	router.ServeHTTP(getW, getReq)
 

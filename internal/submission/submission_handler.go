@@ -33,8 +33,8 @@ func NewHandler(service *Service) *Handler {
 
 // RegisterRoutes sets up the API endpoints for the submission module
 func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
-	r.POST("/submissions", h.SubmitQuiz)
-	r.GET("/submissions", h.GetMySubmissions)
+	r.POST("/create_submission", h.SubmitQuiz)
+	r.GET("/get_submissions", h.GetMySubmissions)
 }
 
 // extractUserID safely extracts the user ID from the JWT context

@@ -999,7 +999,7 @@
         }
       }
     },
-    "/submissions": {
+    "/create_submission": {
       "post": {
         "tags": [
           "Quizzes & Submissions"
@@ -1050,11 +1050,13 @@
           }
         },
         "responses": {
-          "200": {
+          "201": {
             "description": "Quiz graded successfully with final score and timing logs"
           }
         }
-      },
+      }
+    },
+    "/get_submissions": {
       "get": {
         "tags": [
           "Quizzes & Submissions"

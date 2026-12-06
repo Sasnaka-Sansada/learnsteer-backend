@@ -542,7 +542,7 @@ paths:
         '200':
           description: Top ranked student scores
 
-  /submissions:
+  /create_submission:
     post:
       tags: [Quizzes & Submissions]
       summary: Submit Quiz Answers for Auto-Grading
@@ -566,8 +566,10 @@ paths:
                       question_id: { type: integer, example: 10 }
                       selected_option: { type: string, example: "b" }
       responses:
-        '200':
+        '201':
           description: Quiz graded successfully with final score and timing logs
+
+  /get_submissions:
     get:
       tags: [Quizzes & Submissions]
       summary: Get Student's Past Submission History
