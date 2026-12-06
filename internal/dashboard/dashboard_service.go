@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -100,6 +101,9 @@ func (s *Service) GetDashboard(userID uint) (*DashboardResponseDTO, error) {
 	// 6. Upcoming Deadlines
 	upcomingDeadlines := s.getUpcomingDeadlines(stream, medium)
 
+	// 7. Weekly Leaderboard
+	weeklyLeaderboard := s.GetWeeklyLeaderboard(userID)
+
 	return &DashboardResponseDTO{
 		User:              userDTO,
 		SyllabusCoverage:  coverageDTO,
@@ -107,6 +111,7 @@ func (s *Service) GetDashboard(userID uint) (*DashboardResponseDTO, error) {
 		SubjectProgress:   subjectProgress,
 		SmartRevision:     smartRevision,
 		UpcomingDeadlines: upcomingDeadlines,
+		WeeklyLeaderboard: weeklyLeaderboard,
 	}, nil
 }
 
@@ -413,4 +418,153 @@ func (s *Service) getUpcomingDeadlines(stream, medium string) []UpcomingDeadline
 			Date:  now.AddDate(0, 0, 8),
 		},
 	}
+}
+
+// GetWeeklyLeaderboard computes the top 3 students by XP earned in the last 7 days
+// (falling back to all-time XP if no weekly activity exists yet), plus the current user's standing.
+func (s *Service) GetWeeklyLeaderboard(userID uint) []LeaderboardEntryDTO {
+	weekAgo := time.Now().AddDate(0, 0, -7)
+
+	type scoreRow struct {
+		UserID uint
+		Total  int64
+	}
+
+	computeXPMap := func(weeklyOnly bool) map[uint]int {
+		xpByUser := make(map[uint]int)
+
+		var subRows []scoreRow
+		subQuery := s.db.Table("submissions").
+			Select("user_id, COALESCE(SUM(score), 0) as total").
+			Group("user_id")
+		if weeklyOnly {
+			subQuery = subQuery.Where("created_at >= ?", weekAgo)
+		}
+		subQuery.Scan(&subRows)
+		for _, r := range subRows {
+			if r.UserID != 0 {
+				xpByUser[r.UserID] += int(r.Total) * 10
+			}
+		}
+
+		var lessonRows []scoreRow
+		lessonQuery := s.db.Table("user_lesson_progress").
+			Select("user_id, COUNT(*) as total").
+			Where("is_completed = ?", true).
+			Group("user_id")
+		if weeklyOnly {
+			lessonQuery = lessonQuery.Where("last_watched_at >= ?", weekAgo)
+		}
+		lessonQuery.Scan(&lessonRows)
+		for _, r := range lessonRows {
+			if r.UserID != 0 {
+				xpByUser[r.UserID] += int(r.Total) * 50
+			}
+		}
+
+		return xpByUser
+	}
+
+	xpByUser := computeXPMap(true)
+	if len(xpByUser) == 0 {
+		xpByUser = computeXPMap(false)
+	}
+
+	// Ensure current user is included in ranking even with 0 XP
+	if userID != 0 {
+		if _, exists := xpByUser[userID]; !exists {
+			xpByUser[userID] = 0
+		}
+	}
+
+	userIDs := make([]uint, 0, len(xpByUser))
+	for uid := range xpByUser {
+		userIDs = append(userIDs, uid)
+	}
+
+	var users []auth.User
+	if len(userIDs) > 0 {
+		s.db.Where("id IN ?", userIDs).Find(&users)
+	}
+	userMap := make(map[uint]auth.User, len(users))
+	for _, u := range users {
+		userMap[u.ID] = u
+	}
+
+	type rankedItem struct {
+		userID uint
+		xp     int
+	}
+	ranked := make([]rankedItem, 0, len(xpByUser))
+	for uid, xp := range xpByUser {
+		ranked = append(ranked, rankedItem{userID: uid, xp: xp})
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].xp != ranked[j].xp {
+			return ranked[i].xp > ranked[j].xp
+		}
+		return ranked[i].userID < ranked[j].userID
+	})
+
+	formatDisplayName := func(u auth.User, isCurrent bool) string {
+		first := strings.TrimSpace(u.FirstName)
+		last := strings.TrimSpace(u.LastName)
+		nick := strings.TrimSpace(u.Nickname)
+
+		if isCurrent {
+			if first != "" {
+				return fmt.Sprintf("You (%s)", first)
+			}
+			if nick != "" {
+				return fmt.Sprintf("You (%s)", nick)
+			}
+			return "You (Student)"
+		}
+		if first != "" && last != "" {
+			return fmt.Sprintf("%s %c.", first, last[0])
+		}
+		if first != "" {
+			return first
+		}
+		if nick != "" {
+			return nick
+		}
+		return "Student"
+	}
+
+	entries := make([]LeaderboardEntryDTO, 0, 4)
+	currentIncluded := false
+
+	for idx, item := range ranked {
+		rank := idx + 1
+		isCurrent := item.userID == userID
+		u := userMap[item.userID]
+
+		if rank <= 3 {
+			entries = append(entries, LeaderboardEntryDTO{
+				Rank:      rank,
+				UserID:    item.userID,
+				Name:      formatDisplayName(u, isCurrent),
+				Nickname:  u.Nickname,
+				XP:        item.xp,
+				IsCurrent: isCurrent,
+			})
+			if isCurrent {
+				currentIncluded = true
+			}
+		} else if isCurrent && !currentIncluded {
+			entries = append(entries, LeaderboardEntryDTO{
+				Rank:      rank,
+				UserID:    item.userID,
+				Name:      formatDisplayName(u, true),
+				Nickname:  u.Nickname,
+				XP:        item.xp,
+				IsCurrent: true,
+			})
+			currentIncluded = true
+			break
+		}
+	}
+
+	return entries
 }

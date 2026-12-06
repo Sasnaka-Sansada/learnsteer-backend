@@ -19,6 +19,7 @@ func NewHandler(service *Service) *Handler {
 // RegisterRoutes registers the dashboard endpoints
 func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 	r.GET("/dashboard", h.GetDashboard)
+	r.GET("/dashboard/leaderboard", h.GetWeeklyLeaderboard)
 }
 
 func extractUserID(c *gin.Context) uint {
@@ -64,5 +65,23 @@ func (h *Handler) GetDashboard(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    data,
+	})
+}
+
+// GetWeeklyLeaderboard returns the weekly XP leaderboard for the authenticated student
+func (h *Handler) GetWeeklyLeaderboard(c *gin.Context) {
+	userID := extractUserID(c)
+	if userID == 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"success": false,
+			"error":   "Authentication required to view leaderboard",
+		})
+		return
+	}
+
+	entries := h.service.GetWeeklyLeaderboard(userID)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    entries,
 	})
 }

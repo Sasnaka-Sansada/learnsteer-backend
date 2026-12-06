@@ -75,12 +75,23 @@ type UpcomingDeadlineDTO struct {
 	Date  time.Time `json:"date"`
 }
 
+// LeaderboardEntryDTO represents a student's standing on the weekly leaderboard
+type LeaderboardEntryDTO struct {
+	Rank      int    `json:"rank"`
+	UserID    uint   `json:"user_id"`
+	Name      string `json:"name"`
+	Nickname  string `json:"nickname,omitempty"`
+	XP        int    `json:"xp"`
+	IsCurrent bool   `json:"is_current"`
+}
+
 // DashboardResponseDTO represents the full dashboard response payload
 type DashboardResponseDTO struct {
-	User               DashboardUserDTO      `json:"user"`
-	SyllabusCoverage   SyllabusCoverageDTO   `json:"syllabus_coverage"`
-	NextMockExam       NextMockExamDTO       `json:"next_mock_exam"`
-	SubjectProgress    []SubjectProgressDTO  `json:"subject_progress"`
-	SmartRevision      SmartRevisionDTO      `json:"smart_revision"`
-	UpcomingDeadlines  []UpcomingDeadlineDTO `json:"upcoming_deadlines"`
+	User              DashboardUserDTO      `json:"user"`
+	SyllabusCoverage  SyllabusCoverageDTO   `json:"syllabus_coverage"`
+	NextMockExam      NextMockExamDTO       `json:"next_mock_exam"`
+	SubjectProgress   []SubjectProgressDTO  `json:"subject_progress"`
+	SmartRevision     SmartRevisionDTO      `json:"smart_revision"`
+	UpcomingDeadlines []UpcomingDeadlineDTO `json:"upcoming_deadlines"`
+	WeeklyLeaderboard []LeaderboardEntryDTO `json:"weekly_leaderboard"`
 }
