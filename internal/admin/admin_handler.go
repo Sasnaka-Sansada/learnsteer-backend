@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -68,13 +69,16 @@ func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
 		protected := adminGroup.Group("")
 		protected.Use(AdminAuthMiddleware())
 		{
+			protected.GET("/me", h.GetAdminMe)
 			protected.GET("/metrics", h.GetPlatformMetrics)
-			protected.GET("/invite-codes", h.ListInviteCodes)
-			protected.POST("/invite-codes", h.CreateInviteCode)
-			protected.DELETE("/invite-codes/:id", h.RevokeInviteCode)
-			protected.GET("/profile-pictures/pending", h.ListPendingProfilePictures)
-			protected.POST("/profile-pictures/:userId/approve", h.ApproveProfilePicture)
-			protected.POST("/profile-pictures/:userId/reject", h.RejectProfilePicture)
+			protected.GET("/role-permissions", h.GetRolePermissions)
+			protected.PUT("/role-permissions", h.UpdateRolePermissions)
+			protected.GET("/invite-codes", h.requireFeature("invite_codes"), h.ListInviteCodes)
+			protected.POST("/invite-codes", h.requireFeature("invite_codes"), h.CreateInviteCode)
+			protected.DELETE("/invite-codes/:id", h.requireFeature("invite_codes"), h.RevokeInviteCode)
+			protected.GET("/profile-pictures/pending", h.requireFeature("photo_approvals"), h.ListPendingProfilePictures)
+			protected.POST("/profile-pictures/:userId/approve", h.requireFeature("photo_approvals"), h.ApproveProfilePicture)
+			protected.POST("/profile-pictures/:userId/reject", h.requireFeature("photo_approvals"), h.RejectProfilePicture)
 		}
 	}
 }
@@ -114,7 +118,16 @@ func AdminAuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		c.Set("admin_username", claims["sub"])
+		subStr, _ := claims["sub"].(string)
+		roleStr, _ := claims["role"].(string)
+		if strings.EqualFold(subStr, "admin") {
+			roleStr = "super_admin"
+		}
+		if roleStr == "" {
+			roleStr = "admin"
+		}
+		c.Set("admin_username", subStr)
+		c.Set("admin_role", roleStr)
 		c.Next()
 	}
 }
@@ -124,18 +137,37 @@ type adminLoginRequest struct {
 	Password string `json:"password" binding:"required"`
 }
 
+var validAdminRoles = map[string]string{
+	"super_admin":   "SADM",
+	"admin":         "ADM",
+	"developer":     "DEV",
+	"data_analyst":  "DATA",
+	"academic_team": "ACAD",
+}
+
+func normalizeAdminRole(raw string) (string, bool) {
+	role := strings.ToLower(strings.TrimSpace(raw))
+	_, ok := validAdminRoles[role]
+	return role, ok
+}
+
 type adminSignupRequest struct {
 	Username   string `json:"username" binding:"required"`
 	FullName   string `json:"full_name" binding:"required"`
 	Email      string `json:"email" binding:"required,email"`
 	Password   string `json:"password" binding:"required,min=6"`
+	Role       string `json:"role" binding:"required"`
 	InviteCode string `json:"invite_code" binding:"required"`
 }
 
-func issueAdminToken(username string) (string, error) {
+func issueAdminToken(username, role string) (string, error) {
+	if role == "" {
+		role = "admin"
+	}
 	now := time.Now()
 	claims := jwt.MapClaims{
 		"sub":   username,
+		"role":  role,
 		"scope": "platform_admin",
 		"iat":   now.Unix(),
 		"exp":   now.Add(12 * time.Hour).Unix(),
@@ -150,6 +182,15 @@ func (h *Handler) AdminSignup(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
 			"error":   "Full name, username, valid email, password (min 6 chars), and invite code are required",
+		})
+		return
+	}
+
+	role, ok := normalizeAdminRole(req.Role)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "Invalid role. Allowed: super_admin, admin, developer, data_analyst, academic_team",
 		})
 		return
 	}
@@ -169,6 +210,13 @@ func (h *Handler) AdminSignup(c *gin.Context) {
 		}
 		if time.Now().After(dbInvite.ExpiresAt) {
 			c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "This invite code has expired"})
+			return
+		}
+		if dbInvite.Role != "" && dbInvite.Role != role {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"error":   fmt.Sprintf("This invite code is valid only for the %s role", strings.ReplaceAll(dbInvite.Role, "_", " ")),
+			})
 			return
 		}
 		usingDBInvite = true
@@ -207,6 +255,7 @@ func (h *Handler) AdminSignup(c *gin.Context) {
 		Username:     username,
 		FullName:     fullName,
 		Email:        email,
+		Role:         role,
 		PasswordHash: string(hash),
 	}
 	if err := h.db.Create(&newAdmin).Error; err != nil {
@@ -222,7 +271,7 @@ func (h *Handler) AdminSignup(c *gin.Context) {
 		})
 	}
 
-	signed, err := issueAdminToken(newAdmin.Username)
+	signed, err := issueAdminToken(newAdmin.Username, newAdmin.Role)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to issue admin token"})
 		return
@@ -236,7 +285,7 @@ func (h *Handler) AdminSignup(c *gin.Context) {
 			"username":  newAdmin.Username,
 			"full_name": newAdmin.FullName,
 			"email":     newAdmin.Email,
-			"role":      "platform_admin",
+			"role":      newAdmin.Role,
 		},
 	})
 }
@@ -257,7 +306,13 @@ func (h *Handler) AdminLogin(c *gin.Context) {
 	var dbAdmin PlatformAdmin
 	if err := h.db.Where("LOWER(username) = ? OR LOWER(email) = ?", strings.ToLower(identifier), strings.ToLower(identifier)).First(&dbAdmin).Error; err == nil {
 		if bcrypt.CompareHashAndPassword([]byte(dbAdmin.PasswordHash), []byte(req.Password)) == nil {
-			signed, err := issueAdminToken(dbAdmin.Username)
+			adminRole := dbAdmin.Role
+			if strings.EqualFold(dbAdmin.Username, "admin") {
+				adminRole = "super_admin"
+			} else if adminRole == "" {
+				adminRole = "admin"
+			}
+			signed, err := issueAdminToken(dbAdmin.Username, adminRole)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to issue admin token"})
 				return
@@ -266,11 +321,12 @@ func (h *Handler) AdminLogin(c *gin.Context) {
 				"success": true,
 				"token":   signed,
 				"admin": gin.H{
-					"id":        dbAdmin.ID,
-					"username":  dbAdmin.Username,
-					"full_name": dbAdmin.FullName,
-					"email":     dbAdmin.Email,
-					"role":      "platform_admin",
+					"id":          dbAdmin.ID,
+					"username":    dbAdmin.Username,
+					"full_name":   dbAdmin.FullName,
+					"email":       dbAdmin.Email,
+					"role":        adminRole,
+					"permissions": h.getFeaturesForRole(adminRole),
 				},
 			})
 			return
@@ -289,7 +345,7 @@ func (h *Handler) AdminLogin(c *gin.Context) {
 		return
 	}
 
-	signed, err := issueAdminToken(expectedUser)
+	signed, err := issueAdminToken(expectedUser, "super_admin")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -302,8 +358,9 @@ func (h *Handler) AdminLogin(c *gin.Context) {
 		"success": true,
 		"token":   signed,
 		"admin": gin.H{
-			"username": expectedUser,
-			"role":     "platform_admin",
+			"username":    expectedUser,
+			"role":        "super_admin",
+			"permissions": h.getFeaturesForRole("super_admin"),
 		},
 	})
 }
@@ -1084,6 +1141,7 @@ func (h *Handler) RejectProfilePicture(c *gin.Context) {
 }
 
 type createInviteCodeRequest struct {
+	Role           string `json:"role"`
 	Note           string `json:"note"`
 	ExpiresInHours int    `json:"expires_in_hours"`
 }
@@ -1091,6 +1149,7 @@ type createInviteCodeRequest struct {
 type inviteCodeDTO struct {
 	ID        uint       `json:"id"`
 	Code      string     `json:"code"`
+	Role      string     `json:"role"`
 	CreatedBy string     `json:"created_by"`
 	Note      string     `json:"note"`
 	Status    string     `json:"status"` // active | used | expired | revoked
@@ -1113,13 +1172,17 @@ func computeInviteStatus(inv AdminInviteCode) string {
 	return "active"
 }
 
-func generateRandomInviteCode() (string, error) {
+func generateRandomInviteCode(role string) (string, error) {
+	prefix, ok := validAdminRoles[role]
+	if !ok {
+		prefix = "ADM"
+	}
 	b := make([]byte, 4)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
 	hexStr := strings.ToUpper(hex.EncodeToString(b))
-	return fmt.Sprintf("LS-ADM-%s-%s", hexStr[:4], hexStr[4:]), nil
+	return fmt.Sprintf("LS-%s-%s-%s", prefix, hexStr[:4], hexStr[4:]), nil
 }
 
 func (h *Handler) ListInviteCodes(c *gin.Context) {
@@ -1131,9 +1194,14 @@ func (h *Handler) ListInviteCodes(c *gin.Context) {
 
 	items := make([]inviteCodeDTO, 0, len(codes))
 	for _, inv := range codes {
+		r := inv.Role
+		if r == "" {
+			r = "admin"
+		}
 		items = append(items, inviteCodeDTO{
 			ID:        inv.ID,
 			Code:      inv.Code,
+			Role:      r,
 			CreatedBy: inv.CreatedBy,
 			Note:      inv.Note,
 			Status:    computeInviteStatus(inv),
@@ -1151,6 +1219,19 @@ func (h *Handler) CreateInviteCode(c *gin.Context) {
 	var req createInviteCodeRequest
 	_ = c.ShouldBindJSON(&req)
 
+	role := "admin"
+	if strings.TrimSpace(req.Role) != "" {
+		normalized, ok := normalizeAdminRole(req.Role)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"error":   "Invalid role. Allowed: super_admin, admin, developer, data_analyst, academic_team",
+			})
+			return
+		}
+		role = normalized
+	}
+
 	hours := req.ExpiresInHours
 	if hours <= 0 {
 		hours = 24
@@ -1159,7 +1240,7 @@ func (h *Handler) CreateInviteCode(c *gin.Context) {
 		hours = 168
 	}
 
-	codeStr, err := generateRandomInviteCode()
+	codeStr, err := generateRandomInviteCode(role)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to generate invite code"})
 		return
@@ -1174,6 +1255,7 @@ func (h *Handler) CreateInviteCode(c *gin.Context) {
 
 	inv := AdminInviteCode{
 		Code:      codeStr,
+		Role:      role,
 		CreatedBy: createdBy,
 		Note:      strings.TrimSpace(req.Note),
 		ExpiresAt: time.Now().Add(time.Duration(hours) * time.Hour),
@@ -1188,6 +1270,7 @@ func (h *Handler) CreateInviteCode(c *gin.Context) {
 		"data": inviteCodeDTO{
 			ID:        inv.ID,
 			Code:      inv.Code,
+			Role:      inv.Role,
 			CreatedBy: inv.CreatedBy,
 			Note:      inv.Note,
 			Status:    "active",
@@ -1220,4 +1303,158 @@ func (h *Handler) RevokeInviteCode(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Invite code revoked"})
+}
+
+var allAdminFeatures = []string{
+	"overview",
+	"onboarding",
+	"next_feature",
+	"data_analysis",
+	"photo_approvals",
+	"invite_codes",
+}
+
+var defaultRoleFeatures = map[string][]string{
+	"super_admin":   {"overview", "onboarding", "next_feature", "data_analysis", "photo_approvals", "invite_codes"},
+	"admin":         {"overview", "onboarding", "next_feature", "photo_approvals", "invite_codes"},
+	"developer":     {"overview", "onboarding", "next_feature", "data_analysis"},
+	"data_analyst":  {"overview", "onboarding", "next_feature", "data_analysis"},
+	"academic_team": {"overview", "next_feature", "photo_approvals"},
+}
+
+func (h *Handler) getFeaturesForRole(role string) []string {
+	if role == "super_admin" {
+		out := make([]string, len(allAdminFeatures))
+		copy(out, allAdminFeatures)
+		return out
+	}
+	var rec AdminRolePermission
+	if err := h.db.Where("role = ?", role).First(&rec).Error; err == nil && rec.FeaturesJSON != "" {
+		var parsed []string
+		if json.Unmarshal([]byte(rec.FeaturesJSON), &parsed) == nil {
+			return parsed
+		}
+	}
+	if def, ok := defaultRoleFeatures[role]; ok {
+		out := make([]string, len(def))
+		copy(out, def)
+		return out
+	}
+	return []string{"overview"}
+}
+
+func (h *Handler) requireFeature(feature string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		role, _ := c.Get("admin_role")
+		roleStr, _ := role.(string)
+		if roleStr == "super_admin" {
+			c.Next()
+			return
+		}
+		for _, f := range h.getFeaturesForRole(roleStr) {
+			if f == feature {
+				c.Next()
+				return
+			}
+		}
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"error":   fmt.Sprintf("Your role (%s) does not have access to %s", roleStr, feature),
+		})
+	}
+}
+
+func (h *Handler) GetAdminMe(c *gin.Context) {
+	username, _ := c.Get("admin_username")
+	role, _ := c.Get("admin_role")
+	roleStr, _ := role.(string)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"username":    username,
+			"role":        roleStr,
+			"permissions": h.getFeaturesForRole(roleStr),
+		},
+	})
+}
+
+func (h *Handler) GetRolePermissions(c *gin.Context) {
+	role, _ := c.Get("admin_role")
+	if role != "super_admin" {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "Only Super Admin can view role permissions"})
+		return
+	}
+
+	matrix := make(map[string][]string, len(validAdminRoles))
+	for r := range validAdminRoles {
+		matrix[r] = h.getFeaturesForRole(r)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success":  true,
+		"features": allAdminFeatures,
+		"data":     matrix,
+	})
+}
+
+type updateRolePermissionsRequest struct {
+	Role     string   `json:"role" binding:"required"`
+	Features []string `json:"features" binding:"required"`
+}
+
+func (h *Handler) UpdateRolePermissions(c *gin.Context) {
+	callerRole, _ := c.Get("admin_role")
+	if callerRole != "super_admin" {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "Only Super Admin can update role permissions"})
+		return
+	}
+
+	var req updateRolePermissionsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "role and features are required"})
+		return
+	}
+
+	targetRole, ok := normalizeAdminRole(req.Role)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid admin role"})
+		return
+	}
+	if targetRole == "super_admin" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Super Admin always has full access"})
+		return
+	}
+
+	allowedSet := make(map[string]struct{}, len(allAdminFeatures))
+	for _, f := range allAdminFeatures {
+		allowedSet[f] = struct{}{}
+	}
+	cleaned := make([]string, 0, len(req.Features))
+	seen := make(map[string]struct{})
+	for _, f := range req.Features {
+		f = strings.TrimSpace(f)
+		if _, valid := allowedSet[f]; valid {
+			if _, dup := seen[f]; !dup {
+				seen[f] = struct{}{}
+				cleaned = append(cleaned, f)
+			}
+		}
+	}
+
+	rawJSON, _ := json.Marshal(cleaned)
+	rec := AdminRolePermission{
+		Role:         targetRole,
+		FeaturesJSON: string(rawJSON),
+	}
+	if err := h.db.Save(&rec).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to save role permissions"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"role":     targetRole,
+			"features": cleaned,
+		},
+	})
 }

@@ -80,6 +80,7 @@ func main() {
 			&admin.FeatureEvent{},
 			&admin.PlatformAdmin{},
 			&admin.AdminInviteCode{},
+			&admin.AdminRolePermission{},
 		); err != nil {
 			log.Printf("⚠️ Background migration warning: %v", err)
 		} else {

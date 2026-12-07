@@ -27,6 +27,7 @@ type PlatformAdmin struct {
 	Username     string    `gorm:"size:64;uniqueIndex;not null" json:"username"`
 	FullName     string    `gorm:"size:120;not null" json:"full_name"`
 	Email        string    `gorm:"size:160;uniqueIndex;not null" json:"email"`
+	Role         string    `gorm:"size:32;not null;default:'admin';index" json:"role"`
 	PasswordHash string    `gorm:"not null" json:"-"`
 }
 
@@ -39,6 +40,7 @@ type AdminInviteCode struct {
 	ID        uint       `gorm:"primaryKey" json:"id"`
 	CreatedAt time.Time  `json:"created_at"`
 	Code      string     `gorm:"size:64;uniqueIndex;not null" json:"code"`
+	Role      string     `gorm:"size:32;not null;default:'admin';index" json:"role"`
 	CreatedBy string     `gorm:"size:64;not null" json:"created_by"`
 	Note      string     `gorm:"size:160" json:"note"`
 	ExpiresAt time.Time  `gorm:"index;not null" json:"expires_at"`
@@ -49,4 +51,15 @@ type AdminInviteCode struct {
 
 func (AdminInviteCode) TableName() string {
 	return "admin_invite_codes"
+}
+
+// AdminRolePermission stores configurable feature access per admin role (managed by super_admin).
+type AdminRolePermission struct {
+	Role         string    `gorm:"primaryKey;size:32" json:"role"`
+	FeaturesJSON string    `gorm:"type:text;not null" json:"features_json"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func (AdminRolePermission) TableName() string {
+	return "admin_role_permissions"
 }
