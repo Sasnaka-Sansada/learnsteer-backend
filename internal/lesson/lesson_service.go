@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/auth"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -701,6 +702,7 @@ func (s *Service) ToggleLessonComplete(userID uint, lessonID uint) (*UserLessonP
 			if err := s.db.Create(&progress).Error; err != nil {
 				return nil, err
 			}
+			auth.RecalculateUserStats(s.db, userID)
 			return &progress, nil
 		}
 		return nil, err
@@ -722,6 +724,7 @@ func (s *Service) ToggleLessonComplete(userID uint, lessonID uint) (*UserLessonP
 		return nil, err
 	}
 
+	auth.RecalculateUserStats(s.db, userID)
 	return &progress, nil
 }
 
@@ -760,6 +763,7 @@ func (s *Service) SaveLessonProgress(userID uint, lessonID uint, percent int) (*
 			if err := s.db.Create(&progress).Error; err != nil {
 				return nil, err
 			}
+			auth.RecalculateUserStats(s.db, userID)
 			return &progress, nil
 		}
 		return nil, err
@@ -776,6 +780,7 @@ func (s *Service) SaveLessonProgress(userID uint, lessonID uint, percent int) (*
 		return nil, err
 	}
 
+	auth.RecalculateUserStats(s.db, userID)
 	return &progress, nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/auth"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/quiz"
 	"gorm.io/gorm"
 )
@@ -138,6 +139,9 @@ func (s *Service) GradeAndSubmit(userID uint, req SubmitQuizPayload) (*Submissio
 	if err := s.db.Create(&submission).Error; err != nil {
 		return nil, errors.New("failed to save submission")
 	}
+
+	// Update persisted day_streak, island_rank, and xp on the user record
+	auth.RecalculateUserStats(s.db, userID)
 
 	return &submission, nil
 }

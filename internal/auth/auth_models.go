@@ -46,6 +46,11 @@ type User struct {
 	PendingPicture string `json:"pending_picture,omitempty"`
 	PictureStatus  string `gorm:"index" json:"picture_status,omitempty"` // "", "pending", "approved", "rejected"
 	GoogleID       string `gorm:"index" json:"google_id,omitempty"`
+
+	// Gamification & Progress Metrics (persisted in Common Student DB)
+	DayStreak  int `gorm:"default:0" json:"day_streak"`
+	IslandRank int `gorm:"default:0" json:"island_rank"`
+	XP         int `gorm:"default:0" json:"xp"`
 }
 
 // SSOTicket represents a short-lived token for cross-service authentication

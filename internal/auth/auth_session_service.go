@@ -44,6 +44,7 @@ func (s *Service) RecordLogin(user *User, rawToken, loginMethod, ipAddress, user
 		log.Printf("⚠️ Failed to record login session for user %d: %v", user.ID, err)
 		return nil, err
 	}
+	RecalculateUserStats(s.db, user.ID)
 	return session, nil
 }
 

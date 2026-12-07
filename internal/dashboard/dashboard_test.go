@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/auth"
@@ -65,7 +66,7 @@ func setupDashboardTestEnv() (*gin.Engine, *gorm.DB, uint) {
 	db.Create(&les)
 
 	// Seed Progress
-	db.Create(&lesson.UserLessonProgress{UserID: user.ID, LessonID: les.ID, IsCompleted: true, ProgressPercent: 100})
+	db.Create(&lesson.UserLessonProgress{UserID: user.ID, LessonID: les.ID, IsCompleted: true, ProgressPercent: 100, LastWatchedAt: time.Now()})
 
 	// Seed Quiz
 	visible := true
@@ -90,7 +91,7 @@ func setupDashboardTestEnv() (*gin.Engine, *gorm.DB, uint) {
 }
 
 func TestGetDashboard(t *testing.T) {
-	router, _, _ := setupDashboardTestEnv()
+	router, db, userID := setupDashboardTestEnv()
 
 	t.Run("Returns complete dashboard view for authenticated student", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", "/api/v1/dashboard", nil)
@@ -117,6 +118,19 @@ func TestGetDashboard(t *testing.T) {
 		}
 		if resp.Data.User.DayStreak <= 0 {
 			t.Errorf("Expected positive day streak, got %d", resp.Data.User.DayStreak)
+		}
+		// Verify day_streak, island_rank, and xp are persisted on the users table
+		var dbUser auth.User
+		if err := db.First(&dbUser, userID).Error; err != nil {
+			t.Fatalf("Failed to reload user from DB: %v", err)
+		}
+		if dbUser.DayStreak != resp.Data.User.DayStreak || dbUser.IslandRank != resp.Data.User.IslandRank || dbUser.XP != resp.Data.User.XP {
+			t.Errorf("DB user stats mismatch: db=(%d,%d,%d) resp=(%d,%d,%d)",
+				dbUser.DayStreak, dbUser.IslandRank, dbUser.XP,
+				resp.Data.User.DayStreak, resp.Data.User.IslandRank, resp.Data.User.XP)
+		}
+		if dbUser.XP != 50 {
+			t.Errorf("Expected 50 XP for 1 completed lesson, got %d", dbUser.XP)
 		}
 		if resp.Data.User.Batch != "2024 Batch" {
 			t.Errorf("Expected 2024 Batch, got %s", resp.Data.User.Batch)

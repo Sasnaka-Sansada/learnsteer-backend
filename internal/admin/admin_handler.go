@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/auth"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -45,6 +48,14 @@ func getAdminCredentials() (string, string) {
 	return username, password
 }
 
+func getAdminSignupCode() string {
+	code := strings.TrimSpace(os.Getenv("ADMIN_SIGNUP_CODE"))
+	if code == "" {
+		code = "LS-ADMIN-2026"
+	}
+	return code
+}
+
 func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
 	// Public/student telemetry endpoint for feature demand tracking
 	apiV1.POST("/telemetry/feature-event", h.RecordFeatureEvent)
@@ -52,11 +63,15 @@ func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
 	adminGroup := apiV1.Group("/admin")
 	{
 		adminGroup.POST("/login", h.AdminLogin)
+		adminGroup.POST("/signup", h.AdminSignup)
 
 		protected := adminGroup.Group("")
 		protected.Use(AdminAuthMiddleware())
 		{
 			protected.GET("/metrics", h.GetPlatformMetrics)
+			protected.GET("/invite-codes", h.ListInviteCodes)
+			protected.POST("/invite-codes", h.CreateInviteCode)
+			protected.DELETE("/invite-codes/:id", h.RevokeInviteCode)
 			protected.GET("/profile-pictures/pending", h.ListPendingProfilePictures)
 			protected.POST("/profile-pictures/:userId/approve", h.ApproveProfilePicture)
 			protected.POST("/profile-pictures/:userId/reject", h.RejectProfilePicture)
@@ -109,6 +124,123 @@ type adminLoginRequest struct {
 	Password string `json:"password" binding:"required"`
 }
 
+type adminSignupRequest struct {
+	Username   string `json:"username" binding:"required"`
+	FullName   string `json:"full_name" binding:"required"`
+	Email      string `json:"email" binding:"required,email"`
+	Password   string `json:"password" binding:"required,min=6"`
+	InviteCode string `json:"invite_code" binding:"required"`
+}
+
+func issueAdminToken(username string) (string, error) {
+	now := time.Now()
+	claims := jwt.MapClaims{
+		"sub":   username,
+		"scope": "platform_admin",
+		"iat":   now.Unix(),
+		"exp":   now.Add(12 * time.Hour).Unix(),
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString(getAdminSecret())
+}
+
+func (h *Handler) AdminSignup(c *gin.Context) {
+	var req adminSignupRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "Full name, username, valid email, password (min 6 chars), and invite code are required",
+		})
+		return
+	}
+
+	rawCode := strings.TrimSpace(req.InviteCode)
+	var dbInvite AdminInviteCode
+	usingDBInvite := false
+
+	if err := h.db.Where("code = ?", rawCode).First(&dbInvite).Error; err == nil {
+		if dbInvite.Revoked {
+			c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "This invite code has been revoked"})
+			return
+		}
+		if dbInvite.UsedAt != nil {
+			c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "This invite code has already been used"})
+			return
+		}
+		if time.Now().After(dbInvite.ExpiresAt) {
+			c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "This invite code has expired"})
+			return
+		}
+		usingDBInvite = true
+	} else {
+		expectedCode := getAdminSignupCode()
+		if subtle.ConstantTimeCompare([]byte(rawCode), []byte(expectedCode)) != 1 {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"error":   "Invalid admin invite code",
+			})
+			return
+		}
+	}
+
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	fullName := strings.TrimSpace(req.FullName)
+
+	var existing int64
+	h.db.Model(&PlatformAdmin{}).Where("LOWER(username) = ? OR LOWER(email) = ?", username, email).Count(&existing)
+	if existing > 0 {
+		c.JSON(http.StatusConflict, gin.H{
+			"success": false,
+			"error":   "An admin account with that username or email already exists",
+		})
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to hash password"})
+		return
+	}
+
+	newAdmin := PlatformAdmin{
+		Username:     username,
+		FullName:     fullName,
+		Email:        email,
+		PasswordHash: string(hash),
+	}
+	if err := h.db.Create(&newAdmin).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to create admin account"})
+		return
+	}
+
+	if usingDBInvite {
+		now := time.Now()
+		h.db.Model(&dbInvite).Updates(map[string]interface{}{
+			"used_by": newAdmin.Username,
+			"used_at": &now,
+		})
+	}
+
+	signed, err := issueAdminToken(newAdmin.Username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to issue admin token"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"success": true,
+		"token":   signed,
+		"admin": gin.H{
+			"id":        newAdmin.ID,
+			"username":  newAdmin.Username,
+			"full_name": newAdmin.FullName,
+			"email":     newAdmin.Email,
+			"role":      "platform_admin",
+		},
+	})
+}
+
 func (h *Handler) AdminLogin(c *gin.Context) {
 	var req adminLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -119,8 +251,35 @@ func (h *Handler) AdminLogin(c *gin.Context) {
 		return
 	}
 
+	identifier := strings.TrimSpace(req.Username)
+
+	// 1. Check DB-backed PlatformAdmin accounts (by username or email)
+	var dbAdmin PlatformAdmin
+	if err := h.db.Where("LOWER(username) = ? OR LOWER(email) = ?", strings.ToLower(identifier), strings.ToLower(identifier)).First(&dbAdmin).Error; err == nil {
+		if bcrypt.CompareHashAndPassword([]byte(dbAdmin.PasswordHash), []byte(req.Password)) == nil {
+			signed, err := issueAdminToken(dbAdmin.Username)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to issue admin token"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"success": true,
+				"token":   signed,
+				"admin": gin.H{
+					"id":        dbAdmin.ID,
+					"username":  dbAdmin.Username,
+					"full_name": dbAdmin.FullName,
+					"email":     dbAdmin.Email,
+					"role":      "platform_admin",
+				},
+			})
+			return
+		}
+	}
+
+	// 2. Fallback to env-configured bootstrap admin credentials
 	expectedUser, expectedPass := getAdminCredentials()
-	userMatch := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Username)), []byte(expectedUser)) == 1
+	userMatch := subtle.ConstantTimeCompare([]byte(identifier), []byte(expectedUser)) == 1
 	passMatch := subtle.ConstantTimeCompare([]byte(req.Password), []byte(expectedPass)) == 1
 	if !userMatch || !passMatch {
 		c.JSON(http.StatusUnauthorized, gin.H{
@@ -130,15 +289,7 @@ func (h *Handler) AdminLogin(c *gin.Context) {
 		return
 	}
 
-	now := time.Now()
-	claims := jwt.MapClaims{
-		"sub":   expectedUser,
-		"scope": "platform_admin",
-		"iat":   now.Unix(),
-		"exp":   now.Add(12 * time.Hour).Unix(),
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := token.SignedString(getAdminSecret())
+	signed, err := issueAdminToken(expectedUser)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -930,4 +1081,143 @@ func (h *Handler) RejectProfilePicture(c *gin.Context) {
 		"success": true,
 		"message": "Profile picture rejected",
 	})
+}
+
+type createInviteCodeRequest struct {
+	Note           string `json:"note"`
+	ExpiresInHours int    `json:"expires_in_hours"`
+}
+
+type inviteCodeDTO struct {
+	ID        uint       `json:"id"`
+	Code      string     `json:"code"`
+	CreatedBy string     `json:"created_by"`
+	Note      string     `json:"note"`
+	Status    string     `json:"status"` // active | used | expired | revoked
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	UsedBy    string     `json:"used_by,omitempty"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+}
+
+func computeInviteStatus(inv AdminInviteCode) string {
+	if inv.Revoked {
+		return "revoked"
+	}
+	if inv.UsedAt != nil {
+		return "used"
+	}
+	if time.Now().After(inv.ExpiresAt) {
+		return "expired"
+	}
+	return "active"
+}
+
+func generateRandomInviteCode() (string, error) {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	hexStr := strings.ToUpper(hex.EncodeToString(b))
+	return fmt.Sprintf("LS-ADM-%s-%s", hexStr[:4], hexStr[4:]), nil
+}
+
+func (h *Handler) ListInviteCodes(c *gin.Context) {
+	var codes []AdminInviteCode
+	if err := h.db.Order("created_at DESC").Limit(100).Find(&codes).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to fetch invite codes"})
+		return
+	}
+
+	items := make([]inviteCodeDTO, 0, len(codes))
+	for _, inv := range codes {
+		items = append(items, inviteCodeDTO{
+			ID:        inv.ID,
+			Code:      inv.Code,
+			CreatedBy: inv.CreatedBy,
+			Note:      inv.Note,
+			Status:    computeInviteStatus(inv),
+			CreatedAt: inv.CreatedAt,
+			ExpiresAt: inv.ExpiresAt,
+			UsedBy:    inv.UsedBy,
+			UsedAt:    inv.UsedAt,
+		})
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": items})
+}
+
+func (h *Handler) CreateInviteCode(c *gin.Context) {
+	var req createInviteCodeRequest
+	_ = c.ShouldBindJSON(&req)
+
+	hours := req.ExpiresInHours
+	if hours <= 0 {
+		hours = 24
+	}
+	if hours > 168 {
+		hours = 168
+	}
+
+	codeStr, err := generateRandomInviteCode()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to generate invite code"})
+		return
+	}
+
+	createdBy := "admin"
+	if v, ok := c.Get("admin_username"); ok {
+		if s, ok := v.(string); ok && s != "" {
+			createdBy = s
+		}
+	}
+
+	inv := AdminInviteCode{
+		Code:      codeStr,
+		CreatedBy: createdBy,
+		Note:      strings.TrimSpace(req.Note),
+		ExpiresAt: time.Now().Add(time.Duration(hours) * time.Hour),
+	}
+	if err := h.db.Create(&inv).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to save invite code"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"success": true,
+		"data": inviteCodeDTO{
+			ID:        inv.ID,
+			Code:      inv.Code,
+			CreatedBy: inv.CreatedBy,
+			Note:      inv.Note,
+			Status:    "active",
+			CreatedAt: inv.CreatedAt,
+			ExpiresAt: inv.ExpiresAt,
+		},
+	})
+}
+
+func (h *Handler) RevokeInviteCode(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid invite code ID"})
+		return
+	}
+
+	var inv AdminInviteCode
+	if err := h.db.First(&inv, uint(id)).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Invite code not found"})
+		return
+	}
+	if inv.UsedAt != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Cannot revoke an already used invite code"})
+		return
+	}
+
+	if err := h.db.Model(&inv).Update("revoked", true).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to revoke invite code"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Invite code revoked"})
 }

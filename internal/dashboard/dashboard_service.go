@@ -51,12 +51,8 @@ func (s *Service) GetDashboard(userID uint) (*DashboardResponseDTO, error) {
 		medium = "Sinhala"
 	}
 
-	// Calculate Day Streak from activity
-	dayStreak := s.calculateDayStreak(userID)
-
-	// Calculate XP and Island Rank
-	xp := s.calculateXP(userID)
-	islandRank := s.calculateIslandRank(userID)
+	// Recalculate and persist Day Streak, Island Rank, and XP in the users table
+	dayStreak, islandRank, xp := auth.RecalculateUserStats(s.db, userID)
 
 	userDTO := DashboardUserDTO{
 		ID:         user.ID,
