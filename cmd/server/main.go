@@ -67,6 +67,7 @@ func main() {
 			&quiz.Option{},
 			&auth.SSOTicket{},
 			&auth.UserSession{},
+			&auth.PasswordResetToken{},
 			&lesson.Subject{},
 			&lesson.Unit{},
 			&lesson.Lesson{},
