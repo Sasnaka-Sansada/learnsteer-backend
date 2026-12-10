@@ -25,3 +25,5 @@ Thumbs.db
 
 # Vendor (if we decide to vendor dependencies later, usually ignored in Go modules)
 vendor/
+.env.example
+.env.example

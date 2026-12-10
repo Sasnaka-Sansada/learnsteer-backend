@@ -288,7 +288,8 @@ func (s *Service) Login(identifier, password string) (string, *User, error) {
 	// 3. Generate the JWT Token
 	token, err := s.generateJWT(user)
 	if err != nil {
-		return "", nil, errors.New("failed to generate authentication token")
+		
+		return "", nil, errors.New("failed to generate authentication token" )
 	}
 
 	return token, &user, nil
