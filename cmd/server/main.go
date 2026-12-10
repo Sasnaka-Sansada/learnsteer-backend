@@ -21,7 +21,6 @@ import (
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/lesson"
 	authmw "github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/database"
-	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/metrics"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/middleware" // Added Middleware
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/progress"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/quiz"
@@ -49,9 +48,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("❌ Database initialization failed: %v", err)
 	}
-
-	// 1a. Initialize Metrics
-	metrics.Init(db)
 
 	// 1b. Secondary DB Connection (Strapi CMS DB - Read-Only)
 	cmsDB, cmsErr := database.NewCMSReadOnlyDB()
@@ -130,18 +126,7 @@ func main() {
 
 	// 4. Setup Router
 	r := gin.Default()
-	r.Use(metrics.Middleware())
-
-	// Enable gzip compression for normal API responses.
-	// Exclude /metrics because Prometheus must read plain text metrics.
-	r.Use(func(c *gin.Context) {
-		if c.Request.URL.Path == "/metrics" {
-			c.Next()
-			return
-		}
-
-		gzip.Gzip(gzip.DefaultCompression)(c)
-	})
+	r.Use(gzip.Gzip(gzip.DefaultCompression))
 
 	// Configure CORS (Important for React Frontend)
 	config := cors.DefaultConfig()
@@ -162,9 +147,6 @@ func main() {
 	// Register Auth routes at both /api and /api/v1 for frontend compatibility
 	apiGroup := r.Group("/api")
 	authHandler.RegisterRoutes(apiGroup)
-
-	//add metrics endpoint with bearer token protectionr.
-	r.GET("/metrics", metrics.Handler())
 
 	v1 := r.Group("/api/v1")
 	{
@@ -191,8 +173,8 @@ func main() {
 		})
 
 		// 2. Pre-Warm / Wakeup Endpoint (Public)
-		// Triggers the DB to wake up from scale-to-zero
-		v1.GET("/wakeup", quizHandler.WakeUp)
+        // Triggers the DB to wake up from scale-to-zero
+        v1.GET("/wakeup", quizHandler.WakeUp)
 
 		// 3. Auth Routes (Register, Login, Google Auth)
 		authHandler.RegisterRoutes(v1)
@@ -242,9 +224,9 @@ func main() {
 					"description":   "The all-in-one free self-learning portal for Sri Lankan A/L students - videos, past papers, revision notes & mock exams.",
 					"badge":         "Official Platform For Sri Lankan Students",
 					"stats": gin.H{
-						"students_enrolled":    "+50,000",
-						"video_lessons":        "+1,200",
-						"past_papers":          "+500",
+						"students_enrolled": "+50,000",
+						"video_lessons":     "+1,200",
+						"past_papers":       "+500",
 						"island_rank_coverage": "99.8%",
 					},
 				},
@@ -255,10 +237,10 @@ func main() {
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"data": gin.H{
-					"title":   "About Sasnaka Sansada LearnSteer",
+					"title": "About Sasnaka Sansada LearnSteer",
 					"mission": "Empowering every Sri Lankan Advanced Level student with world-class, free educational resources.",
-					"vision":  "Bridging the educational inequality gap across all 25 districts through technology and peer mentorship.",
-					"story":   "Sasnaka Sansada is a non-profit youth organization committed to uplifting educational standards across Sri Lanka.",
+					"vision": "Bridging the educational inequality gap across all 25 districts through technology and peer mentorship.",
+					"story": "Sasnaka Sansada is a non-profit youth organization committed to uplifting educational standards across Sri Lanka.",
 					"pillars": []string{"High Quality Video Lessons", "Structured Revision Notes", "Island-wide Mock Exams", "Real-Time Ranking & Z-Score Diagnostics"},
 				},
 			})
@@ -268,11 +250,11 @@ func main() {
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"data": gin.H{
-					"email":          "support@learnsteer.lk",
-					"phone":          "+94 11 234 5678",
-					"hotline":        "+94 77 123 4567",
+					"email": "support@learnsteer.lk",
+					"phone": "+94 11 234 5678",
+					"hotline": "+94 77 123 4567",
 					"office_address": "Sasnaka Sansada Headquarters, Colombo, Sri Lanka",
-					"working_hours":  "Monday - Saturday: 8:30 AM - 5:30 PM",
+					"working_hours": "Monday - Saturday: 8:30 AM - 5:30 PM",
 				},
 			})
 		})
