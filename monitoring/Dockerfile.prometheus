@@ -1,0 +1,6 @@
+FROM prom/prometheus:latest
+COPY prometheus.yml /etc/prometheus/prometheus.yml
+# Token file is written at startup from the METRICS_TOKEN env var (a Container App secret)
+USER root
+ENTRYPOINT ["/bin/sh", "-c", "printf '%s' \"$METRICS_TOKEN\" > /etc/prometheus/metrics_token && exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=15d --web.listen-address=:9090"]
+EXPOSE 9090
