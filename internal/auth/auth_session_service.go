@@ -122,3 +122,15 @@ func (s *Service) IsTokenRevoked(tokenHash string) bool {
 	}
 	return count > 0
 }
+
+// TouchUserActivity updates users.last_active_at at most once every 2 minutes per user.
+func (s *Service) TouchUserActivity(studentID string) {
+	if studentID == "" || s.db == nil {
+		return
+	}
+	now := time.Now()
+	cutoff := now.Add(-2 * time.Minute)
+	s.db.Model(&User{}).
+		Where("student_id = ? AND (last_active_at IS NULL OR last_active_at < ?)", studentID, cutoff).
+		UpdateColumn("last_active_at", now)
+}
