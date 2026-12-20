@@ -458,12 +458,21 @@ func pctOf(part, whole int64) float64 {
 	return round1(float64(part) * 100 / float64(whole))
 }
 
+var colomboLoc = func() *time.Location {
+	loc, err := time.LoadLocation("Asia/Colombo")
+	if err != nil {
+		return time.FixedZone("Asia/Colombo", 5*3600+30*60)
+	}
+	return loc
+}()
+
 func (h *Handler) GetPlatformMetrics(c *gin.Context) {
-	now := time.Now()
+	now := time.Now().In(colomboLoc)
+	fifteenMinAgo := now.Add(-15 * time.Minute)
 	sevenDaysAgo := now.AddDate(0, 0, -7)
 	thirtyDaysAgo := now.AddDate(0, 0, -30)
-	fourteenDaysAgo := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -13)
-	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	fourteenDaysAgo := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, colomboLoc).AddDate(0, 0, -13)
+	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, colomboLoc)
 
 	// Load users for accurate dialect-safe onboarding & cohort calculations
 	var users []auth.User
@@ -490,7 +499,7 @@ func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 			newUsers30d++
 		}
 		if !u.CreatedAt.Before(fourteenDaysAgo) {
-			dayKey := u.CreatedAt.Format("2006-01-02")
+			dayKey := u.CreatedAt.In(colomboLoc).Format("2006-01-02")
 			signupDates[dayKey]++
 		}
 
@@ -585,6 +594,7 @@ func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 	firstSubAt := make(map[uint]time.Time)
 	subCountByUser := make(map[uint]int)
 	activeDaysByUser := make(map[uint]map[string]struct{})
+	activeNowSet := make(map[uint]struct{})
 	activeTodaySet := make(map[uint]struct{})
 	active7dSet := make(map[uint]struct{})
 	active30dSet := make(map[uint]struct{})
@@ -604,10 +614,14 @@ func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 		if uid == 0 || ts.IsZero() {
 			return
 		}
+		ts = ts.In(colomboLoc)
 		if _, ok := activeDaysByUser[uid]; !ok {
 			activeDaysByUser[uid] = make(map[string]struct{})
 		}
 		activeDaysByUser[uid][ts.Format("2006-01-02")] = struct{}{}
+		if !ts.Before(fifteenMinAgo) {
+			activeNowSet[uid] = struct{}{}
+		}
 		if !ts.Before(startOfToday) {
 			activeTodaySet[uid] = struct{}{}
 		}
@@ -618,6 +632,12 @@ func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 			active30dSet[uid] = struct{}{}
 		}
 		hourBuckets[(ts.Hour()/4)%6]++
+	}
+
+	for _, u := range users {
+		if u.LastActiveAt != nil && !u.LastActiveAt.IsZero() {
+			recordActiveDay(u.ID, *u.LastActiveAt)
+		}
 	}
 
 	for _, s := range subs {
@@ -953,6 +973,9 @@ func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 				"new_users_today":        newUsersToday,
 				"new_users_7d":           newUsers7d,
 				"new_users_30d":          newUsers30d,
+				"active_now":             int64(len(activeNowSet)),
+				"active_window_min":      15,
+				"timezone":               "Asia/Colombo",
 				"dau_today":              dauToday,
 				"active_learners_7d":     int64(len(active7dSet)),
 				"active_learners_30d":    mau30d,
