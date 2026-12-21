@@ -291,10 +291,37 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	resp := gin.H{
 		"success": true,
 		"message": "Profile updated successfully",
-	})
+	}
+
+	// 5. Stream and medium are inside the login token, so a change to either
+	// returns a fresh token (same claims and expiry as login) built from the
+	// saved row. The old token is not revoked; it expires on its own.
+	if dto.Stream != "" || dto.Medium != "" {
+		token, user, err := h.service.RefreshToken(userID)
+		if err != nil {
+			log.Printf("⚠️ Token refresh after profile update failed for user %d: %v", userID, err)
+		} else {
+			_, _ = h.service.RecordLogin(user, token, "profile_update", c.ClientIP(), c.Request.UserAgent())
+			resp["token"] = token
+			resp["type"] = "Bearer"
+			resp["user"] = gin.H{
+				"student_id": user.StudentID,
+				"nickname":   user.Nickname,
+				"first_name": user.FirstName,
+				"last_name":  user.LastName,
+				"email":      user.Email,
+				"role":       user.Role,
+				"medium":     user.Medium,
+				"stream":     user.Stream,
+				"picture":    user.Picture,
+			}
+		}
+	}
+
+	c.JSON(http.StatusOK, resp)
 }
 
 // ---------------------------------------------------------------------------

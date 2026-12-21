@@ -321,6 +321,20 @@ func (s *Service) generateJWT(user User) (string, error) {
 	return token.SignedString([]byte(secret))
 }
 
+// RefreshToken issues a new token built from the user's current database row,
+// with the same claims and 24-hour expiry as login.
+func (s *Service) RefreshToken(userID uint) (string, *User, error) {
+	user, err := s.GetUserByID(userID)
+	if err != nil {
+		return "", nil, err
+	}
+	token, err := s.generateJWT(*user)
+	if err != nil {
+		return "", nil, errors.New("failed to generate authentication token")
+	}
+	return token, user, nil
+}
+
 // ---------------------------------------------------------------------------
 // Webhook Registration (Google Sheets sync)
 // ---------------------------------------------------------------------------
