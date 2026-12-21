@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -64,11 +66,14 @@ func NewPostgresDB() (*gorm.DB, error) {
 		return nil, err
 	}
 
-	// SetMaxIdleConns: specific number of connections to keep ready (free tier usually allows ~20)
-	sqlDB.SetMaxIdleConns(5)
+	// Pool sizes come from DB_MAX_OPEN_CONNS / DB_MAX_IDLE_CONNS (defaults 20 / 5).
+	mainPool, _ := poolSettings()
+
+	// SetMaxIdleConns: specific number of connections to keep ready
+	sqlDB.SetMaxIdleConns(mainPool.MaxIdle)
 
 	// SetMaxOpenConns: limit total open connections to prevent crashing the DB
-	sqlDB.SetMaxOpenConns(20)
+	sqlDB.SetMaxOpenConns(mainPool.MaxOpen)
 
 	// SetConnMaxLifetime: recycle connections every hour to prevent "stale connection" errors
 	sqlDB.SetConnMaxLifetime(time.Hour)
@@ -100,8 +105,10 @@ func NewCMSReadOnlyDB() (*gorm.DB, error) {
 		return nil, err
 	}
 
-	sqlDB.SetMaxIdleConns(2)
-	sqlDB.SetMaxOpenConns(10)
+	// Pool sizes come from CMS_DB_MAX_OPEN_CONNS / CMS_DB_MAX_IDLE_CONNS (defaults 10 / 2).
+	_, cmsPool := poolSettings()
+	sqlDB.SetMaxIdleConns(cmsPool.MaxIdle)
+	sqlDB.SetMaxOpenConns(cmsPool.MaxOpen)
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
 	if err := sqlDB.Ping(); err != nil {
@@ -110,4 +117,73 @@ func NewCMSReadOnlyDB() (*gorm.DB, error) {
 
 	log.Println("✅ Strapi CMS Read-Only PostgreSQL connection established")
 	return cmsDB, nil
+}
+
+// Default pool sizes. These are the values the backend used before the sizes
+// became settings, so leaving the variables unset changes nothing.
+const (
+	defaultMainMaxOpen = 20
+	defaultMainMaxIdle = 5
+	defaultCMSMaxOpen  = 10
+	defaultCMSMaxIdle  = 2
+)
+
+// PoolConfig holds the connection pool sizes for one database.
+type PoolConfig struct {
+	MaxOpen int
+	MaxIdle int
+}
+
+var (
+	poolOnce    sync.Once
+	mainPoolCfg PoolConfig
+	cmsPoolCfg  PoolConfig
+)
+
+// poolSettings reads both pools' sizes from the environment once, logs any
+// warnings once, and logs one line with the sizes in effect.
+func poolSettings() (PoolConfig, PoolConfig) {
+	poolOnce.Do(func() {
+		mainPoolCfg = poolConfigFromEnv(os.Getenv, "DB_MAX_OPEN_CONNS", "DB_MAX_IDLE_CONNS", defaultMainMaxOpen, defaultMainMaxIdle)
+		cmsPoolCfg = poolConfigFromEnv(os.Getenv, "CMS_DB_MAX_OPEN_CONNS", "CMS_DB_MAX_IDLE_CONNS", defaultCMSMaxOpen, defaultCMSMaxIdle)
+		log.Printf("ℹ️ DB pool sizes in effect: main max_open=%d max_idle=%d; cms max_open=%d max_idle=%d",
+			mainPoolCfg.MaxOpen, mainPoolCfg.MaxIdle, cmsPoolCfg.MaxOpen, cmsPoolCfg.MaxIdle)
+	})
+	return mainPoolCfg, cmsPoolCfg
+}
+
+// poolConfigFromEnv reads one pool's sizes. An unset or blank variable uses
+// the default. A bad value (not a whole number, zero or negative) uses the
+// default and logs a warning. If idle ends up larger than open, idle falls
+// back to its default (never more than open) and a warning is logged.
+func poolConfigFromEnv(getenv func(string) string, openVar, idleVar string, defOpen, defIdle int) PoolConfig {
+	cfg := PoolConfig{
+		MaxOpen: positiveIntSetting(getenv, openVar, defOpen),
+		MaxIdle: positiveIntSetting(getenv, idleVar, defIdle),
+	}
+	if cfg.MaxIdle > cfg.MaxOpen {
+		fallback := defIdle
+		if fallback > cfg.MaxOpen {
+			fallback = cfg.MaxOpen
+		}
+		log.Printf("⚠️ %s (%d) is larger than %s (%d); using %d idle connections instead",
+			idleVar, cfg.MaxIdle, openVar, cfg.MaxOpen, fallback)
+		cfg.MaxIdle = fallback
+	}
+	return cfg
+}
+
+// positiveIntSetting returns the variable as a whole number above zero, or the
+// default (with a warning when the variable was set but not usable).
+func positiveIntSetting(getenv func(string) string, name string, def int) int {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		log.Printf("⚠️ %s=%q is not a whole number above zero; using the default %d", name, raw, def)
+		return def
+	}
+	return n
 }
