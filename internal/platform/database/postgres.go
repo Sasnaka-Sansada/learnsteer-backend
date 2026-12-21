@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql"
 	"fmt"
 	"log"
 	"os"
@@ -69,14 +70,7 @@ func NewPostgresDB() (*gorm.DB, error) {
 	// Pool sizes come from DB_MAX_OPEN_CONNS / DB_MAX_IDLE_CONNS (defaults 20 / 5).
 	mainPool, _ := poolSettings()
 
-	// SetMaxIdleConns: specific number of connections to keep ready
-	sqlDB.SetMaxIdleConns(mainPool.MaxIdle)
-
-	// SetMaxOpenConns: limit total open connections to prevent crashing the DB
-	sqlDB.SetMaxOpenConns(mainPool.MaxOpen)
-
-	// SetConnMaxLifetime: recycle connections every hour to prevent "stale connection" errors
-	sqlDB.SetConnMaxLifetime(time.Hour)
+	applyPoolConfig(sqlDB, mainPool)
 
 	log.Println("✅ PostgreSQL connection established with pooling configured")
 	return db, nil
@@ -107,9 +101,7 @@ func NewCMSReadOnlyDB() (*gorm.DB, error) {
 
 	// Pool sizes come from CMS_DB_MAX_OPEN_CONNS / CMS_DB_MAX_IDLE_CONNS (defaults 10 / 2).
 	_, cmsPool := poolSettings()
-	sqlDB.SetMaxIdleConns(cmsPool.MaxIdle)
-	sqlDB.SetMaxOpenConns(cmsPool.MaxOpen)
-	sqlDB.SetConnMaxLifetime(time.Hour)
+	applyPoolConfig(sqlDB, cmsPool)
 
 	if err := sqlDB.Ping(); err != nil {
 		return nil, fmt.Errorf("failed to ping Strapi CMS read-only postgres: %w", err)
@@ -152,16 +144,37 @@ func poolSettings() (PoolConfig, PoolConfig) {
 	return mainPoolCfg, cmsPoolCfg
 }
 
+// applyPoolConfig sets one pool's limits on the real connection pool.
+func applyPoolConfig(sqlDB *sql.DB, cfg PoolConfig) {
+	// SetMaxIdleConns: specific number of connections to keep ready
+	sqlDB.SetMaxIdleConns(cfg.MaxIdle)
+
+	// SetMaxOpenConns: limit total open connections to prevent crashing the DB
+	sqlDB.SetMaxOpenConns(cfg.MaxOpen)
+
+	// SetConnMaxLifetime: recycle connections every hour to prevent "stale connection" errors
+	sqlDB.SetConnMaxLifetime(time.Hour)
+}
+
 // poolConfigFromEnv reads one pool's sizes. An unset or blank variable uses
-// the default. A bad value (not a whole number, zero or negative) uses the
-// default and logs a warning. If idle ends up larger than open, idle falls
-// back to its default (never more than open) and a warning is logged.
+// the default. A bad value (not a whole number, zero or below, or above
+// maxPoolSize) uses the default and logs a warning that names the variable but
+// never shows the value. If idle ends up larger than open:
+//   - idle was set by its variable: idle falls back to its default (never more
+//     than open) and a warning is logged;
+//   - idle is the default (variable unset or unusable): idle is lowered to
+//     match open and one info line says so.
 func poolConfigFromEnv(getenv func(string) string, openVar, idleVar string, defOpen, defIdle int) PoolConfig {
-	cfg := PoolConfig{
-		MaxOpen: positiveIntSetting(getenv, openVar, defOpen),
-		MaxIdle: positiveIntSetting(getenv, idleVar, defIdle),
-	}
+	maxOpen, _ := positiveIntSetting(getenv, openVar, defOpen)
+	maxIdle, idleFromVar := positiveIntSetting(getenv, idleVar, defIdle)
+	cfg := PoolConfig{MaxOpen: maxOpen, MaxIdle: maxIdle}
 	if cfg.MaxIdle > cfg.MaxOpen {
+		if !idleFromVar {
+			log.Printf("ℹ️ %s is %d, below the default idle size %d; using %d idle connections to match",
+				openVar, cfg.MaxOpen, cfg.MaxIdle, cfg.MaxOpen)
+			cfg.MaxIdle = cfg.MaxOpen
+			return cfg
+		}
 		fallback := defIdle
 		if fallback > cfg.MaxOpen {
 			fallback = cfg.MaxOpen
@@ -173,17 +186,29 @@ func poolConfigFromEnv(getenv func(string) string, openVar, idleVar string, defO
 	return cfg
 }
 
-// positiveIntSetting returns the variable as a whole number above zero, or the
-// default (with a warning when the variable was set but not usable).
-func positiveIntSetting(getenv func(string) string, name string, def int) int {
+// maxPoolSize is the largest accepted pool size. It is a guard against typos
+// such as 800 instead of 8, not a tuning limit.
+const maxPoolSize = 40
+
+// positiveIntSetting returns the variable as a whole number from 1 to
+// maxPoolSize and true, or the default and false. When the variable is set but
+// not usable it logs a warning with the variable name and the reason only:
+// the value itself is never logged, in case a secret was pasted by mistake.
+func positiveIntSetting(getenv func(string) string, name string, def int) (int, bool) {
 	raw := strings.TrimSpace(getenv(name))
 	if raw == "" {
-		return def
+		return def, false
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		log.Printf("⚠️ %s=%q is not a whole number above zero; using the default %d", name, raw, def)
-		return def
+	switch {
+	case err != nil:
+		log.Printf("⚠️ %s is not a whole number; using the default %d", name, def)
+	case n <= 0:
+		log.Printf("⚠️ %s must be above 0; using the default %d", name, def)
+	case n > maxPoolSize:
+		log.Printf("⚠️ %s is above the maximum of %d; using the default %d", name, maxPoolSize, def)
+	default:
+		return n, true
 	}
-	return n
+	return def, false
 }
