@@ -285,6 +285,18 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 		RemovePicture:  req.RemovePicture,
 	}
 
+	// Stream and medium are inside the login token. When the request sends
+	// either, remember the saved values so a fresh token is issued only if
+	// they really change (the profile page sends both on every save).
+	var before *User
+	if dto.Stream != "" || dto.Medium != "" {
+		if u, err := h.service.GetUserByID(userID); err == nil {
+			before = u
+		} else {
+			log.Printf("⚠️ Could not load user %d before profile update: %v", userID, err)
+		}
+	}
+
 	// 4. Call Service Logic
 	if err := h.service.UpdateStudent(userID, dto); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -296,32 +308,43 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 		"message": "Profile updated successfully",
 	}
 
-	// 5. Stream and medium are inside the login token, so a change to either
-	// returns a fresh token (same claims and expiry as login) built from the
-	// saved row. The old token is not revoked; it expires on its own.
-	if dto.Stream != "" || dto.Medium != "" {
-		token, user, err := h.service.RefreshToken(userID)
+	// 5. If the saved stream or medium changed, return a fresh token (same
+	// claims and expiry as login) built from the saved row. Values are
+	// compared exactly as stored. The old token is not revoked; it expires
+	// on its own. No change: the old two-field response.
+	if before != nil {
+		user, err := h.service.GetUserByID(userID)
 		if err != nil {
-			log.Printf("⚠️ Token refresh after profile update failed for user %d: %v", userID, err)
-		} else {
-			_, _ = h.service.RecordLogin(user, token, "profile_update", c.ClientIP(), c.Request.UserAgent())
-			resp["token"] = token
-			resp["type"] = "Bearer"
-			resp["user"] = gin.H{
-				"student_id": user.StudentID,
-				"nickname":   user.Nickname,
-				"first_name": user.FirstName,
-				"last_name":  user.LastName,
-				"email":      user.Email,
-				"role":       user.Role,
-				"medium":     user.Medium,
-				"stream":     user.Stream,
-				"picture":    user.Picture,
+			log.Printf("⚠️ Could not reload user %d after profile update: %v", userID, err)
+		} else if user.Stream != before.Stream || user.Medium != before.Medium {
+			if token, err := h.service.TokenForUser(*user); err != nil {
+				log.Printf("⚠️ Token refresh after profile update failed for user %d: %v", userID, err)
+			} else {
+				addFreshToken(c, h.service, resp, user, token)
 			}
 		}
 	}
 
 	c.JSON(http.StatusOK, resp)
+}
+
+// addFreshToken records a session for the new token (like login) and adds
+// token, type and user to the profile update response.
+func addFreshToken(c *gin.Context, svc *Service, resp gin.H, user *User, token string) {
+	_, _ = svc.RecordLogin(user, token, "profile_update", c.ClientIP(), c.Request.UserAgent())
+	resp["token"] = token
+	resp["type"] = "Bearer"
+	resp["user"] = gin.H{
+		"student_id": user.StudentID,
+		"nickname":   user.Nickname,
+		"first_name": user.FirstName,
+		"last_name":  user.LastName,
+		"email":      user.Email,
+		"role":       user.Role,
+		"medium":     user.Medium,
+		"stream":     user.Stream,
+		"picture":    user.Picture,
+	}
 }
 
 // ---------------------------------------------------------------------------

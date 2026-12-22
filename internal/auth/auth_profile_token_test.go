@@ -255,3 +255,102 @@ func TestProfileUpdateOnlyChangesTheCaller(t *testing.T) {
 		t.Fatalf("no token: expected 401, got %d", w.Code)
 	}
 }
+
+func (e *profileTokenEnv) sessionCount(t *testing.T, userID uint) int64 {
+	t.Helper()
+	var n int64
+	if err := e.db.Model(&UserSession{}).Where("user_id = ?", userID).Count(&n).Error; err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	return n
+}
+
+// The exact response the endpoint gave before this feature existed.
+const oldProfileUpdateBody = `{"message":"Profile updated successfully","success":true}`
+
+// A token is issued only when the SAVED stream or medium changes, not merely
+// because the fields were sent (the profile page sends both on every save).
+func TestProfileUpdateTokenOnlyOnRealChange(t *testing.T) {
+	type tc struct {
+		name               string
+		startStream        string
+		startMedium        string
+		body               map[string]string
+		wantToken          bool
+		wantStream, wantMd string
+	}
+	cases := []tc{
+		{"same stream and medium sent again", "Bio Science", "English",
+			map[string]string{"stream": "Bio Science", "medium": "English", "city": "Kandy", "first_name": "New"}, false, "Bio Science", "English"},
+		{"only stream changed", "Bio Science", "English",
+			map[string]string{"stream": "Physical Science", "medium": "English"}, true, "Physical Science", "English"},
+		{"only medium changed", "Bio Science", "English",
+			map[string]string{"stream": "Bio Science", "medium": "Sinhala"}, true, "Bio Science", "Sinhala"},
+		{"both changed", "Bio Science", "English",
+			map[string]string{"stream": "Commerce", "medium": "Tamil"}, true, "Commerce", "Tamil"},
+		{"N/A to a real stream (new Google user)", "N/A", "N/A",
+			map[string]string{"stream": "Bio Science"}, true, "Bio Science", "N/A"},
+		{"stream sent as empty string, same medium", "Bio Science", "English",
+			map[string]string{"stream": "", "medium": "English", "city": "Galle"}, false, "Bio Science", "English"},
+		{"stream sent as empty string, medium changed", "Bio Science", "English",
+			map[string]string{"stream": "", "medium": "Tamil"}, true, "Bio Science", "Tamil"},
+	}
+	routes := map[string]string{"profile": "/api/v1/auth/profile", "alias": "/api/v1/auth/update-student"}
+	n := 0
+	for rname, path := range routes {
+		for _, c := range cases {
+			n++
+			t.Run(rname+"/"+c.name, func(t *testing.T) {
+				env := newProfileTokenEnv(t, "profile_token_real_change_"+rname+"_"+string(rune('a'+n)))
+				user := env.seedStudent(t, "change@example.com", "200055555555")
+				if err := env.db.Model(&User{}).Where("id = ?", user.ID).
+					Updates(map[string]interface{}{"stream": c.startStream, "medium": c.startMedium}).Error; err != nil {
+					t.Fatalf("set start values: %v", err)
+				}
+				token := env.login(t, user.Email)
+				sessionsBefore := env.sessionCount(t, user.ID)
+
+				body, _ := json.Marshal(c.body)
+				w := env.do(t, "PUT", path, token, body)
+				if w.Code != http.StatusOK {
+					t.Fatalf("update: %d %s", w.Code, w.Body.String())
+				}
+				var saved User
+				env.db.First(&saved, user.ID)
+				if saved.Stream != c.wantStream || saved.Medium != c.wantMd {
+					t.Fatalf("saved stream/medium = %q/%q, want %q/%q", saved.Stream, saved.Medium, c.wantStream, c.wantMd)
+				}
+				sessionsAfter := env.sessionCount(t, user.ID)
+
+				if !c.wantToken {
+					if w.Body.String() != oldProfileUpdateBody {
+						t.Fatalf("unchanged stream/medium must give the old response byte for byte, got %s", w.Body.String())
+					}
+					if sessionsAfter != sessionsBefore {
+						t.Fatalf("no new session row expected: before %d after %d", sessionsBefore, sessionsAfter)
+					}
+					return
+				}
+				var resp struct {
+					Success bool   `json:"success"`
+					Message string `json:"message"`
+					Token   string `json:"token"`
+					Type    string `json:"type"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				if !resp.Success || resp.Message != "Profile updated successfully" || resp.Type != "Bearer" || resp.Token == "" || resp.Token == token {
+					t.Fatalf("expected the old fields plus a new token, got %s", w.Body.String())
+				}
+				claims := parseTestToken(t, resp.Token)
+				if claims["stream"] != c.wantStream || claims["medium"] != c.wantMd || uint(claims["sub"].(float64)) != user.ID || claims["role"] != "student" {
+					t.Fatalf("claims wrong: %v", claims)
+				}
+				if sessionsAfter != sessionsBefore+1 {
+					t.Fatalf("expected exactly one new session row: before %d after %d", sessionsBefore, sessionsAfter)
+				}
+			})
+		}
+	}
+}
