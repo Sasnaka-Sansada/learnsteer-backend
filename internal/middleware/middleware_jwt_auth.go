@@ -20,6 +20,15 @@ func SetTokenRevocationChecker(fn func(tokenHash string) bool) {
 	tokenRevocationChecker = fn
 }
 
+// activityTracker is an optional hook (wired in main.go) that updates a user's
+// last_active_at timestamp (throttled in the service layer).
+var activityTracker func(studentID string)
+
+// SetActivityTracker registers a callback invoked asynchronously on authenticated requests.
+func SetActivityTracker(fn func(studentID string)) {
+	activityTracker = fn
+}
+
 // RequireAuth protects routes and extracts user data from the JWT
 func RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -66,6 +75,9 @@ func RequireAuth() gin.HandlerFunc {
 			// Extract student_id (public platform identifier)
 			if studentID, ok := claims["student_id"].(string); ok {
 				c.Set("student_id", studentID)
+				if activityTracker != nil && studentID != "" {
+					go activityTracker(studentID)
+				}
 			} else {
 				c.Set("student_id", "")
 			}
