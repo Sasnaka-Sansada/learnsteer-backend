@@ -77,20 +77,26 @@ func computeDayStreak(db *gorm.DB, userID uint) int {
 	return streak
 }
 
-// computeXP computes total earned XP: 10 XP per quiz score point + 50 XP per completed lesson.
+// computeXP computes total earned XP: 10 XP per best score point per quiz + 50 XP per completed lesson.
+// Grouping by quiz_id and taking MAX(score) prevents users from farming XP by repeating the same quiz.
 func computeXP(db *gorm.DB, userID uint) int {
-	var totalScore int64
-	_ = db.Table("submissions").
-		Where("user_id = ?", userID).
-		Select("COALESCE(SUM(score), 0)").
-		Scan(&totalScore).Error
+	var totalBestScore int64
+	_ = db.Raw(`
+		SELECT COALESCE(SUM(best_score), 0)
+		FROM (
+			SELECT MAX(score) AS best_score
+			FROM submissions
+			WHERE user_id = ?
+			GROUP BY quiz_id
+		) best_per_quiz
+	`, userID).Scan(&totalBestScore).Error
 
 	var completedLessons int64
 	_ = db.Table("user_lesson_progress").
 		Where("user_id = ? AND is_completed = ?", userID, true).
 		Count(&completedLessons).Error
 
-	return int(totalScore*10 + completedLessons*50)
+	return int(totalBestScore*10 + completedLessons*50)
 }
 
 // computeIslandRank computes the student's 1-based island rank based on XP across all students.
