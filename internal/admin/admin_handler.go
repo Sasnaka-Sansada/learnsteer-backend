@@ -60,6 +60,8 @@ func getAdminSignupCode() string {
 func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
 	// Public/student telemetry endpoint for feature demand tracking
 	apiV1.POST("/telemetry/feature-event", h.RecordFeatureEvent)
+	// Public signup count endpoint for the landing page hero pill
+	apiV1.GET("/metrics/public", h.GetPublicMetrics)
 
 	adminGroup := apiV1.Group("/admin")
 	{
@@ -465,6 +467,22 @@ var colomboLoc = func() *time.Location {
 	}
 	return loc
 }()
+
+// GetPublicMetrics returns only the public account-created count for the landing page.
+func (h *Handler) GetPublicMetrics(c *gin.Context) {
+	var totalUsers int64
+	if h.db != nil {
+		h.db.Model(&auth.User{}).Count(&totalUsers)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"step":  "signed_up",
+			"label": "Account Created",
+			"count": totalUsers,
+		},
+	})
+}
 
 func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 	now := time.Now().In(colomboLoc)
