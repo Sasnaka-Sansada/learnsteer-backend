@@ -62,6 +62,8 @@ func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
 	apiV1.POST("/telemetry/feature-event", h.RecordFeatureEvent)
 	// Public signup count endpoint for the landing page hero pill
 	apiV1.GET("/metrics/public", h.GetPublicMetrics)
+	// Public landing-page banner slideshow endpoint (up to 5 configurable banners)
+	apiV1.GET("/banners", h.GetPublicBanners)
 
 	adminGroup := apiV1.Group("/admin")
 	{
@@ -75,6 +77,8 @@ func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
 			protected.GET("/metrics", h.GetPlatformMetrics)
 			protected.GET("/role-permissions", h.GetRolePermissions)
 			protected.PUT("/role-permissions", h.UpdateRolePermissions)
+			protected.GET("/banners", h.GetPublicBanners)
+			protected.PUT("/banners", h.UpdateBanners)
 			protected.GET("/invite-codes", h.requireFeature("invite_codes"), h.ListInviteCodes)
 			protected.POST("/invite-codes", h.requireFeature("invite_codes"), h.CreateInviteCode)
 			protected.DELETE("/invite-codes/:id", h.requireFeature("invite_codes"), h.RevokeInviteCode)
@@ -467,6 +471,92 @@ var colomboLoc = func() *time.Location {
 	}
 	return loc
 }()
+
+// PlatformBanner stores configurable landing-page slideshow banners (up to 5).
+type PlatformBanner struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	SortOrder int       `gorm:"index" json:"sort_order"`
+	ImageURL  string    `gorm:"type:text;not null" json:"image_url"`
+	LinkURL   string    `gorm:"type:text" json:"link_url"`
+	AltText   string    `gorm:"size:255" json:"alt_text"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (h *Handler) ensureBannerTable() {
+	if h.db != nil {
+		_ = h.db.AutoMigrate(&PlatformBanner{})
+	}
+}
+
+// GetPublicBanners returns up to 5 active landing-page banners ordered by sort_order.
+func (h *Handler) GetPublicBanners(c *gin.Context) {
+	h.ensureBannerTable()
+	var banners []PlatformBanner
+	if h.db != nil {
+		h.db.Order("sort_order ASC, id ASC").Limit(5).Find(&banners)
+	}
+	if banners == nil {
+		banners = []PlatformBanner{}
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    banners,
+	})
+}
+
+// UpdateBanners replaces the landing-page slideshow banners (max 5).
+func (h *Handler) UpdateBanners(c *gin.Context) {
+	h.ensureBannerTable()
+	var req struct {
+		Banners []struct {
+			ImageURL string `json:"image_url"`
+			LinkURL  string `json:"link_url"`
+			AltText  string `json:"alt_text"`
+		} `json:"banners"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid banner payload"})
+		return
+	}
+	if len(req.Banners) > 5 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "A maximum of 5 banners is allowed"})
+		return
+	}
+
+	var toInsert []PlatformBanner
+	for i, b := range req.Banners {
+		img := strings.TrimSpace(b.ImageURL)
+		if img == "" {
+			continue
+		}
+		toInsert = append(toInsert, PlatformBanner{
+			SortOrder: i,
+			ImageURL:  img,
+			LinkURL:   strings.TrimSpace(b.LinkURL),
+			AltText:   strings.TrimSpace(b.AltText),
+		})
+	}
+
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("1 = 1").Delete(&PlatformBanner{}).Error; err != nil {
+			return err
+		}
+		if len(toInsert) > 0 {
+			if err := tx.Create(&toInsert).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to save banners"})
+		return
+	}
+	if toInsert == nil {
+		toInsert = []PlatformBanner{}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": toInsert})
+}
 
 // GetPublicMetrics returns only the public account-created count for the landing page.
 func (h *Handler) GetPublicMetrics(c *gin.Context) {
