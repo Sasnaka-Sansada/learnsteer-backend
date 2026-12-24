@@ -100,7 +100,11 @@ func computeXP(db *gorm.DB, userID uint) int {
 }
 
 // computeIslandRank computes the student's 1-based island rank based on XP across all students.
+// Users with 0 XP are unranked (returns 0).
 func computeIslandRank(db *gorm.DB, userID uint, userXP int) int {
+	if userXP <= 0 {
+		return 0
+	}
 	var higherCount int64
 	_ = db.Model(&User{}).
 		Where("id <> ? AND xp > ?", userID, userXP).

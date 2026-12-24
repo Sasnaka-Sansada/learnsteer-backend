@@ -52,3 +52,20 @@ func TestComputeXPDeduplicatesRepeatedQuizSubmissions(t *testing.T) {
 		t.Fatalf("expected 170 XP using MAX(score) per quiz, got %d", got)
 	}
 }
+
+func TestComputeIslandRankUnrankedAtZeroXP(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:auth_stats_rank_test?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("failed to open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&User{}); err != nil {
+		t.Fatalf("failed to migrate: %v", err)
+	}
+
+	if got := computeIslandRank(db, 1, 0); got != 0 {
+		t.Fatalf("expected rank 0 for 0 XP user, got %d", got)
+	}
+	if got := computeIslandRank(db, 1, 100); got != 1 {
+		t.Fatalf("expected rank 1 for top positive XP user, got %d", got)
+	}
+}
