@@ -21,6 +21,7 @@ import (
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/lesson"
 	authmw "github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/database"
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/metrics"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/middleware" // Added Middleware
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/progress"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/quiz"
@@ -127,6 +128,8 @@ func main() {
 
 	// 4. Setup Router
 	r := gin.Default()
+	// Metrics go first so every request is measured.
+	r.Use(metrics.Middleware())
 	r.Use(gzip.Gzip(gzip.DefaultCompression))
 
 	// Configure CORS (Important for React Frontend)
@@ -144,6 +147,17 @@ func main() {
 	config.AllowHeaders = []string{"Origin", "Content-Length", "Content-Type", "Authorization"}
 	config.AllowMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	r.Use(cors.New(config))
+
+	// Prometheus scrape endpoint and database pool metrics
+	if sqlDB, err := db.DB(); err == nil {
+		metrics.RegisterDB(sqlDB, "main")
+	}
+	if cmsDB != nil {
+		if sqlDB, err := cmsDB.DB(); err == nil {
+			metrics.RegisterDB(sqlDB, "cms")
+		}
+	}
+	r.GET(metrics.Path, metrics.Handler(strings.TrimSpace(os.Getenv("METRICS_TOKEN"))))
 
 	// Register Auth routes at both /api and /api/v1 for frontend compatibility
 	apiGroup := r.Group("/api")
