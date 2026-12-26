@@ -10,6 +10,7 @@ import (
 	"log"
 	"math/big"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -98,10 +99,31 @@ type CreateStudentDTO struct {
 	Medium         string
 }
 
+// ErrNICAlreadyExists is returned when updating a profile with an NIC owned by another user.
+var ErrNICAlreadyExists = errors.New("NIC already registered to another account")
+
+var (
+	sriLankanNICRe         = regexp.MustCompile(`^(?:\d{9}[VX]|\d{12})$`)
+	googlePlaceholderNICRe = regexp.MustCompile(`(?i)^G-[0-9a-f]{18}$`)
+)
+
+func normalizeNIC(raw string) string {
+	return strings.ToUpper(strings.Join(strings.Fields(raw), ""))
+}
+
+func isPlaceholderNIC(nic string) bool {
+	trimmed := strings.TrimSpace(nic)
+	if trimmed == "" || strings.EqualFold(trimmed, "N/A") {
+		return true
+	}
+	return googlePlaceholderNICRe.MatchString(trimmed)
+}
+
 // UpdateStudentDTO holds data for profile completion (all optional)
 type UpdateStudentDTO struct {
 	FirstName      string
 	LastName       string
+	NIC            string
 	Phone          string
 	WhatsappNumber string
 	District       string
@@ -256,6 +278,30 @@ func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 		// User-uploaded profile pictures require platform admin approval before going live
 		updates["pending_picture"] = dto.Picture
 		updates["picture_status"] = "pending"
+	}
+
+	if dto.NIC != "" {
+		normalized := normalizeNIC(dto.NIC)
+		var current User
+		if err := s.db.Select("id, nic").Where("id = ?", userID).First(&current).Error; err != nil {
+			return err
+		}
+		if !strings.EqualFold(current.NIC, normalized) {
+			if !isPlaceholderNIC(current.NIC) {
+				return errors.New("NIC cannot be changed once set")
+			}
+			if !sriLankanNICRe.MatchString(normalized) {
+				return errors.New("invalid Sri Lankan NIC format (use 9 digits followed by V/X or 12 digits)")
+			}
+			var count int64
+			if err := s.db.Model(&User{}).Where("nic = ? AND id != ?", normalized, userID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrNICAlreadyExists
+			}
+			updates["nic"] = normalized
+		}
 	}
 
 	if len(updates) == 0 {

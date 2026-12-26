@@ -40,6 +40,7 @@ type CreateStudentRequest struct {
 type UpdateStudentRequest struct {
 	FirstName      string      `json:"first_name"`
 	LastName       string      `json:"last_name"`
+	NIC            string      `json:"nic"`
 	Phone          string      `json:"phone"`
 	WhatsappNumber string      `json:"whatsapp_number"`
 	District       string      `json:"district"`
@@ -288,6 +289,7 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 	dto := UpdateStudentDTO{
 		FirstName:      req.FirstName,
 		LastName:       req.LastName,
+		NIC:            req.NIC,
 		Phone:          phone,
 		WhatsappNumber: whatsappNumber,
 		District:       req.District,
@@ -306,6 +308,10 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 
 	// 4. Call Service Logic
 	if err := h.service.UpdateStudent(userID, dto); err != nil {
+		if errors.Is(err, ErrNICAlreadyExists) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -383,6 +389,7 @@ func (h *Handler) GoogleAuth(c *gin.Context) {
 			"first_name": user.FirstName,
 			"last_name":  user.LastName,
 			"email":      user.Email,
+			"nic":        user.NIC,
 			"role":       user.Role,
 			"medium":     user.Medium,
 			"stream":     user.Stream,
