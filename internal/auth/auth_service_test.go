@@ -239,3 +239,73 @@ func TestUpdateStudentProfile(t *testing.T) {
 		t.Errorf("Expected student_id %s to remain unchanged, got %s", student.StudentID, updated.StudentID)
 	}
 }
+
+func TestUpdateStudentNIC(t *testing.T) {
+	db := setupTestDB(t)
+	svc := NewService(db)
+
+	existing, err := svc.CreateStudent(CreateStudentDTO{
+		FirstName:      "Kamal",
+		LastName:       "Perera",
+		Email:          "kamal@example.com",
+		Password:       "Password@123",
+		NIC:            "200111223344",
+		WhatsappNumber: "0771112233",
+		Stream:         "Bio Science",
+		Medium:         "Sinhala",
+	})
+	if err != nil {
+		t.Fatalf("CreateStudent failed: %v", err)
+	}
+
+	googleUser := User{
+		StudentID:      "LS-g000000001",
+		Nickname:       "GoogleStudent10",
+		Email:          "google1@example.com",
+		PasswordHash:   "OAUTH_GOOGLE",
+		FirstName:      "Gihan",
+		LastName:       "Silva",
+		NIC:            "G-0123456789abcdef01",
+		WhatsappNumber: "N/A",
+		Role:           "student",
+		Stream:         "N/A",
+		Medium:         "N/A",
+	}
+	if err := db.Create(&googleUser).Error; err != nil {
+		t.Fatalf("Failed to seed Google user: %v", err)
+	}
+
+	// Reject invalid NIC format
+	if err := svc.UpdateStudent(googleUser.ID, UpdateStudentDTO{NIC: "12345"}); err == nil {
+		t.Fatalf("Expected error for invalid NIC format")
+	}
+
+	// Reject duplicate NIC belonging to another user
+	if err := svc.UpdateStudent(googleUser.ID, UpdateStudentDTO{NIC: existing.NIC}); err != ErrNICAlreadyExists {
+		t.Fatalf("Expected ErrNICAlreadyExists, got %v", err)
+	}
+
+	// Accept valid lowercase old NIC and normalize to uppercase
+	if err := svc.UpdateStudent(googleUser.ID, UpdateStudentDTO{NIC: " 991234567v ", Stream: "Physical Science", Medium: "English"}); err != nil {
+		t.Fatalf("Expected valid old NIC update to succeed, got %v", err)
+	}
+
+	var refreshed User
+	if err := db.First(&refreshed, googleUser.ID).Error; err != nil {
+		t.Fatalf("Failed to reload Google user: %v", err)
+	}
+	if refreshed.NIC != "991234567V" {
+		t.Fatalf("Expected normalized NIC '991234567V', got '%s'", refreshed.NIC)
+	}
+
+	// Reject overwriting a real NIC with a different NIC
+	if err := svc.UpdateStudent(googleUser.ID, UpdateStudentDTO{NIC: "200512345678"}); err == nil {
+		t.Fatalf("Expected error when attempting to overwrite an existing real NIC")
+	}
+
+	// Allow echoing the user's own real NIC when updating other fields
+	if err := svc.UpdateStudent(googleUser.ID, UpdateStudentDTO{NIC: "991234567v", School: "Royal College"}); err != nil {
+		t.Fatalf("Expected echoing same NIC to succeed, got %v", err)
+	}
+}
+

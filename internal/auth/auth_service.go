@@ -10,9 +10,12 @@ import (
 	"log"
 	"math/big"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/email"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/api/idtoken"
 	"gorm.io/gorm"
@@ -96,10 +99,31 @@ type CreateStudentDTO struct {
 	Medium         string
 }
 
+// ErrNICAlreadyExists is returned when updating a profile with an NIC owned by another user.
+var ErrNICAlreadyExists = errors.New("NIC already registered to another account")
+
+var (
+	sriLankanNICRe         = regexp.MustCompile(`^(?:\d{9}[VX]|\d{12})$`)
+	googlePlaceholderNICRe = regexp.MustCompile(`(?i)^G-[0-9a-f]{18}$`)
+)
+
+func normalizeNIC(raw string) string {
+	return strings.ToUpper(strings.Join(strings.Fields(raw), ""))
+}
+
+func isPlaceholderNIC(nic string) bool {
+	trimmed := strings.TrimSpace(nic)
+	if trimmed == "" || strings.EqualFold(trimmed, "N/A") {
+		return true
+	}
+	return googlePlaceholderNICRe.MatchString(trimmed)
+}
+
 // UpdateStudentDTO holds data for profile completion (all optional)
 type UpdateStudentDTO struct {
 	FirstName      string
 	LastName       string
+	NIC            string
 	Phone          string
 	WhatsappNumber string
 	District       string
@@ -254,6 +278,30 @@ func (s *Service) UpdateStudent(userID uint, dto UpdateStudentDTO) error {
 		// User-uploaded profile pictures require platform admin approval before going live
 		updates["pending_picture"] = dto.Picture
 		updates["picture_status"] = "pending"
+	}
+
+	if dto.NIC != "" {
+		normalized := normalizeNIC(dto.NIC)
+		var current User
+		if err := s.db.Select("id, nic").Where("id = ?", userID).First(&current).Error; err != nil {
+			return err
+		}
+		if !strings.EqualFold(current.NIC, normalized) {
+			if !isPlaceholderNIC(current.NIC) {
+				return errors.New("NIC cannot be changed once set")
+			}
+			if !sriLankanNICRe.MatchString(normalized) {
+				return errors.New("invalid Sri Lankan NIC format (use 9 digits followed by V/X or 12 digits)")
+			}
+			var count int64
+			if err := s.db.Model(&User{}).Where("nic = ? AND id != ?", normalized, userID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrNICAlreadyExists
+			}
+			updates["nic"] = normalized
+		}
 	}
 
 	if len(updates) == 0 {
@@ -646,4 +694,121 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 	}
 
 	return token, &user, nil
+}
+
+// ---------------------------------------------------------------------------
+// Forgot Password / Email Reset Flow
+// ---------------------------------------------------------------------------
+
+func hashResetToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+// RequestPasswordReset generates a single-use 15-minute reset token and emails the reset link.
+// If the email is not registered, it returns nil to prevent account enumeration.
+func (s *Service) RequestPasswordReset(userEmail string) error {
+	normalized := strings.TrimSpace(strings.ToLower(userEmail))
+	if normalized == "" {
+		return errors.New("email is required")
+	}
+
+	var user User
+	if err := s.db.Where("LOWER(email) = ?", normalized).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+
+	rawBytes := make([]byte, 32)
+	if _, err := rand.Read(rawBytes); err != nil {
+		return fmt.Errorf("failed to generate reset token: %w", err)
+	}
+	rawToken := hex.EncodeToString(rawBytes)
+	tokenHash := hashResetToken(rawToken)
+
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		// Invalidate any previous unused reset tokens for this user
+		if err := tx.Model(&PasswordResetToken{}).
+			Where("user_id = ? AND used = ?", user.ID, false).
+			Update("used", true).Error; err != nil {
+			return err
+		}
+
+		record := PasswordResetToken{
+			UserID:    user.ID,
+			TokenHash: tokenHash,
+			ExpiresAt: time.Now().Add(15 * time.Minute),
+			Used:      false,
+		}
+		return tx.Create(&record).Error
+	})
+	if err != nil {
+		return fmt.Errorf("failed to store reset token: %w", err)
+	}
+
+	frontendURL := strings.TrimRight(strings.TrimSpace(os.Getenv("FRONTEND_URL")), "/")
+	if frontendURL == "" {
+		frontendURL = "http://localhost:5173"
+	}
+	resetLink := fmt.Sprintf("%s/reset-password?token=%s", frontendURL, rawToken)
+
+	if err := email.SendPasswordResetEmail(user.Email, user.FirstName, resetLink); err != nil {
+		return fmt.Errorf("failed to send reset email: %w", err)
+	}
+	return nil
+}
+
+// VerifyPasswordResetToken checks if a reset token is valid, unused, and not expired.
+func (s *Service) VerifyPasswordResetToken(rawToken string) error {
+	trimmed := strings.TrimSpace(rawToken)
+	if trimmed == "" {
+		return errors.New("reset token is required")
+	}
+
+	var record PasswordResetToken
+	err := s.db.Where("token_hash = ? AND used = ? AND expires_at > ?", hashResetToken(trimmed), false, time.Now()).
+		First(&record).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("invalid or expired reset token")
+		}
+		return err
+	}
+	return nil
+}
+
+// ResetPassword validates the reset token, updates the user's password hash, and marks the token used.
+func (s *Service) ResetPassword(rawToken, newPassword string) error {
+	trimmed := strings.TrimSpace(rawToken)
+	if trimmed == "" {
+		return errors.New("reset token is required")
+	}
+	if len(newPassword) < 6 {
+		return errors.New("new password must be at least 6 characters")
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash new password: %w", err)
+	}
+
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var record PasswordResetToken
+		if err := tx.Where("token_hash = ? AND used = ? AND expires_at > ?", hashResetToken(trimmed), false, time.Now()).
+			First(&record).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("invalid or expired reset token")
+			}
+			return err
+		}
+
+		if err := tx.Model(&User{}).Where("id = ?", record.UserID).
+			Update("password_hash", string(hashedPassword)).Error; err != nil {
+			return err
+		}
+
+		return tx.Model(&record).Update("used", true).Error
+	})
 }

@@ -403,6 +403,139 @@
         }
       }
     },
+    "/auth/forgot-password": {
+      "post": {
+        "tags": [
+          "Authentication & SSO"
+        ],
+        "summary": "Request Password Reset Email",
+        "description": "Sends a single-use 15-minute password reset link to the user's registered email address. Rate-limited to once every 60 seconds per IP and email.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email",
+                    "example": "kasun@example.com"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reset email dispatched (returns generic success even if email is not registered)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "If an account with that email exists, a password reset link has been sent."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid email format"
+          },
+          "429": {
+            "description": "Rate limit exceeded (wait 60 seconds)"
+          }
+        }
+      }
+    },
+    "/auth/verify-reset-token": {
+      "get": {
+        "tags": [
+          "Authentication & SSO"
+        ],
+        "summary": "Verify Password Reset Token",
+        "description": "Checks whether a password reset token from an email link is valid, unused, and not expired.",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "a1b2c3d4e5f6..."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Token is valid",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or expired reset token"
+          }
+        }
+      }
+    },
+    "/auth/reset-password": {
+      "post": {
+        "tags": [
+          "Authentication & SSO"
+        ],
+        "summary": "Reset Password with Token",
+        "description": "Sets a new password using a valid single-use reset token and invalidates the token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token",
+                  "new_password"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "example": "a1b2c3d4e5f6..."
+                  },
+                  "new_password": {
+                    "type": "string",
+                    "minLength": 6,
+                    "example": "NewSecurePass123"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password reset successfully",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Password has been reset successfully. You can now log in with your new password."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid/expired token or weak password"
+          }
+        }
+      }
+    },
     "/auth/check-nic": {
       "post": {
         "tags": [

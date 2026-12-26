@@ -5,15 +5,19 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/patrickmn/go-cache"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"gorm.io/gorm"
 )
 
 // Handler holds the service dependency
 type Handler struct {
-	service *Service
+	service      *Service
+	resetLimiter *cache.Cache
 }
 
 // ---------------------------------------------------------------------------
@@ -36,6 +40,7 @@ type CreateStudentRequest struct {
 type UpdateStudentRequest struct {
 	FirstName      string      `json:"first_name"`
 	LastName       string      `json:"last_name"`
+	NIC            string      `json:"nic"`
 	Phone          string      `json:"phone"`
 	WhatsappNumber string      `json:"whatsapp_number"`
 	District       string      `json:"district"`
@@ -106,9 +111,21 @@ type ExchangeTicketRequest struct {
 	Ticket string `json:"ticket" binding:"required"`
 }
 
+type ForgotPasswordRequest struct {
+	Email string `json:"email" binding:"required,email"`
+}
+
+type ResetPasswordRequest struct {
+	Token       string `json:"token" binding:"required"`
+	NewPassword string `json:"new_password" binding:"required,min=6"`
+}
+
 // NewHandler initializes the auth handler
 func NewHandler(service *Service) *Handler {
-	return &Handler{service: service}
+	return &Handler{
+		service:      service,
+		resetLimiter: cache.New(60*time.Second, 5*time.Minute),
+	}
 }
 
 // RegisterRoutes sets up the API endpoints for the auth module
@@ -122,6 +139,9 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		authGroup.POST("/webhook/google-sheets", h.HandleGoogleSheetWebhook)
 		authGroup.POST("/check-nic", h.CheckNIC)
 		authGroup.POST("/verify-password", h.VerifyPassword)
+		authGroup.POST("/forgot-password", h.ForgotPassword)
+		authGroup.GET("/verify-reset-token", h.VerifyResetToken)
+		authGroup.POST("/reset-password", h.ResetPassword)
 		authGroup.GET("/profile/:student_id", h.GetProfile)
 		// The React app calls this to trade the ticket for a JWT
 		authGroup.POST("/exchange", h.ExchangeSSOTicket)
@@ -269,6 +289,7 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 	dto := UpdateStudentDTO{
 		FirstName:      req.FirstName,
 		LastName:       req.LastName,
+		NIC:            req.NIC,
 		Phone:          phone,
 		WhatsappNumber: whatsappNumber,
 		District:       req.District,
@@ -299,6 +320,10 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 
 	// 4. Call Service Logic
 	if err := h.service.UpdateStudent(userID, dto); err != nil {
+		if errors.Is(err, ErrNICAlreadyExists) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -414,6 +439,7 @@ func (h *Handler) GoogleAuth(c *gin.Context) {
 			"first_name": user.FirstName,
 			"last_name":  user.LastName,
 			"email":      user.Email,
+			"nic":        user.NIC,
 			"role":       user.Role,
 			"medium":     user.Medium,
 			"stream":     user.Stream,
@@ -761,5 +787,63 @@ func (h *Handler) Logout(c *gin.Context) {
 		"success":       true,
 		"message":       "Logged out successfully",
 		"logged_out_at": session.LogoutAt,
+	})
+}
+
+// ForgotPassword initiates a password reset email if the account exists.
+func (h *Handler) ForgotPassword(c *gin.Context) {
+	var req ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Valid email is required"})
+		return
+	}
+
+	normalizedEmail := strings.TrimSpace(strings.ToLower(req.Email))
+	rateKey := fmt.Sprintf("pwdreset:%s:%s", c.ClientIP(), normalizedEmail)
+	if _, found := h.resetLimiter.Get(rateKey); found {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Please wait 60 seconds before requesting another reset email"})
+		return
+	}
+	h.resetLimiter.Set(rateKey, true, cache.DefaultExpiration)
+
+	if err := h.service.RequestPasswordReset(normalizedEmail); err != nil {
+		log.Printf("❌ ForgotPassword error for '%s': %v", normalizedEmail, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process password reset request"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "If an account with that email exists, a password reset link has been sent.",
+	})
+}
+
+// VerifyResetToken checks whether a password reset token is still valid and unused.
+func (h *Handler) VerifyResetToken(c *gin.Context) {
+	token := c.Query("token")
+	if err := h.service.VerifyPasswordResetToken(token); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"valid": false, "error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"valid": true})
+}
+
+// ResetPassword completes the password reset flow using the emailed token and a new password.
+func (h *Handler) ResetPassword(c *gin.Context) {
+	var req ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Token and a new password (min 6 characters) are required"})
+		return
+	}
+
+	if err := h.service.ResetPassword(req.Token, req.NewPassword); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "Password has been reset successfully. You can now log in with your new password.",
 	})
 }
