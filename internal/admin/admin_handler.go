@@ -1057,8 +1057,11 @@ func (h *Handler) GetPlatformMetrics(c *gin.Context) {
 		Select("CASE WHEN COALESCE(TRIM(stream), '') = '' THEN 'Unspecified' ELSE stream END as label, COUNT(*) as count").
 		Group("label").Order("count DESC").Limit(8).Scan(&streamBreakdown)
 	h.db.Model(&auth.User{}).
-		Select("CASE WHEN COALESCE(TRIM(district), '') = '' THEN 'Unspecified' ELSE district END as label, COUNT(*) as count").
-		Group("label").Order("count DESC").Limit(10).Scan(&districtBreakdown)
+    	Select("TRIM(district) AS label, COUNT(*) AS count").
+		Where("district IS NOT NULL AND TRIM(district) <> ''").
+		Group("TRIM(district)").
+		Order("count DESC").
+		Scan(&districtBreakdown)
 	h.db.Model(&auth.User{}).
 		Select("CASE WHEN COALESCE(TRIM(medium), '') = '' THEN 'Unspecified' ELSE medium END as label, COUNT(*) as count").
 		Group("label").Order("count DESC").Scan(&mediumBreakdown)
