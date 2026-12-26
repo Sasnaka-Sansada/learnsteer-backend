@@ -94,6 +94,7 @@ func main() {
 	authService := auth.NewService(db)
 	authHandler := auth.NewHandler(authService)
 	authmw.SetTokenRevocationChecker(authService.IsTokenRevoked)
+	authmw.SetActivityTracker(authService.TouchUserActivity)
 
 	// Quiz Module (reads quizzes/questions/options from Strapi CMS DB when configured; attempts/leaderboards from Common Student DB)
 	quizService := quiz.NewService(db)

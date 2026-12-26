@@ -323,6 +323,16 @@ func (s *Service) generateJWT(user User) (string, error) {
 	return token.SignedString([]byte(secret))
 }
 
+// TokenForUser issues a new token built from the given (freshly loaded) user
+// row, with the same claims and 24-hour expiry as login.
+func (s *Service) TokenForUser(user User) (string, error) {
+	token, err := s.generateJWT(user)
+	if err != nil {
+		return "", errors.New("failed to generate authentication token")
+	}
+	return token, nil
+}
+
 // ---------------------------------------------------------------------------
 // Webhook Registration (Google Sheets sync)
 // ---------------------------------------------------------------------------

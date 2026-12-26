@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -11,9 +12,79 @@ import (
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 )
 
-// Handler holds the service dependency
+const quizPresenceWindow = 15 * time.Minute
+
+// Handler holds the service dependency and in-memory per-quiz presence tracker
 type Handler struct {
-	service *Service
+	service      *Service
+	presenceMu   sync.RWMutex
+	activeByQuiz map[uint]map[string]time.Time
+}
+
+func (h *Handler) markActive(quizID uint, studentKey string) {
+	if quizID == 0 || studentKey == "" {
+		return
+	}
+	now := time.Now()
+	h.presenceMu.Lock()
+	defer h.presenceMu.Unlock()
+	if h.activeByQuiz == nil {
+		h.activeByQuiz = make(map[uint]map[string]time.Time)
+	}
+	if h.activeByQuiz[quizID] == nil {
+		h.activeByQuiz[quizID] = make(map[string]time.Time)
+	}
+	h.activeByQuiz[quizID][studentKey] = now
+}
+
+func (h *Handler) markInactive(quizID uint, studentKey string) {
+	if quizID == 0 || studentKey == "" {
+		return
+	}
+	h.presenceMu.Lock()
+	defer h.presenceMu.Unlock()
+	if h.activeByQuiz == nil || h.activeByQuiz[quizID] == nil {
+		return
+	}
+	delete(h.activeByQuiz[quizID], studentKey)
+	if len(h.activeByQuiz[quizID]) == 0 {
+		delete(h.activeByQuiz, quizID)
+	}
+}
+
+func (h *Handler) activeCount(quizID uint) int {
+	if quizID == 0 {
+		return 0
+	}
+	cutoff := time.Now().Add(-quizPresenceWindow)
+	h.presenceMu.Lock()
+	defer h.presenceMu.Unlock()
+	room := h.activeByQuiz[quizID]
+	if len(room) == 0 {
+		return 0
+	}
+	count := 0
+	for k, seen := range room {
+		if seen.Before(cutoff) {
+			delete(room, k)
+		} else {
+			count++
+		}
+	}
+	if len(room) == 0 {
+		delete(h.activeByQuiz, quizID)
+	}
+	return count
+}
+
+func presenceKeyFromContext(c *gin.Context) string {
+	if sid := strings.TrimSpace(c.GetString("student_id")); sid != "" {
+		return sid
+	}
+	if uid, exists := c.Get("user_id"); exists && uid != nil {
+		return strconv.FormatFloat(0, 'f', -1, 64) + ":" + c.ClientIP()
+	}
+	return c.ClientIP()
 }
 
 type VisibilityPayload struct {
@@ -47,7 +118,8 @@ type QuizResponseDTO struct {
 	ReleaseDate      *time.Time     `json:"release_date"`
 	EndDate          *time.Time     `json:"end_date"`
 	MarkingSchemeURL string         `json:"marking_scheme_url"`
-	Attempts         int            `json:"attempts"` // User-specific data injected safely
+	Attempts         int            `json:"attempts"`        // User-specific data injected safely
+	ActiveStudents   int            `json:"active_students"` // Live students currently in exam room (last 15 min)
 }
 
 type CreateQuizRequest struct {
@@ -74,6 +146,7 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 		routes.GET("", h.ListQuizzes)
 		routes.GET("/:id/start", h.StartQuiz)
 		routes.GET("/:id/questions", h.GetQuizQuestions)
+		routes.POST("/:id/leave", h.LeaveQuiz)
 		routes.GET("/:id/leaderboard", h.GetLeaderboard)
 		routes.POST(
 			"",
@@ -230,12 +303,13 @@ func (h *Handler) ListQuizzes(c *gin.Context) {
 			EndDate:          q.EndDate,
 			MarkingSchemeURL: q.MarkingSchemeURL,
 			Attempts:         attempts,
+			ActiveStudents:   h.activeCount(q.ID),
 		}
 	}
 
 	// 4. Return Standard Pagination Response
 	c.JSON(http.StatusOK, gin.H{
-		"data": quizzes,
+		"data": quizDTOs,
 		"meta": gin.H{
 			"page":   page,
 			"limit":  limit,
@@ -270,7 +344,19 @@ func (h *Handler) StartQuiz(c *gin.Context) {
 			}
 		}
 
+	h.markActive(uint(id), presenceKeyFromContext(c))
 	c.JSON(http.StatusOK, quiz)
+}
+
+// LeaveQuiz removes the caller from the in-memory active count for a quiz room.
+func (h *Handler) LeaveQuiz(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid quiz ID"})
+		return
+	}
+	h.markInactive(uint(id), presenceKeyFromContext(c))
+	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
 // GetQuizQuestions returns ONLY the questions for a specific quiz (NEW HANDLER)
@@ -286,6 +372,7 @@ func (h *Handler) GetQuizQuestions(c *gin.Context) {
 	}
 
 	// Fetch questions using the service layer
+	h.markActive(uint(id), presenceKeyFromContext(c))
 	questions, err := h.service.GetQuestionsByQuizID(uint(id))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
