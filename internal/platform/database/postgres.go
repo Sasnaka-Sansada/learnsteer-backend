@@ -46,7 +46,7 @@ func withISTTimeZone(dsn string) string {
 func NewPostgresDB() (*gorm.DB, error) {
 	istLoc := istLocation()
 	config := &gorm.Config{
-		Logger:  logger.Default.LogMode(logger.Info),
+		Logger:  logger.Default.LogMode(logger.Warn),
 		NowFunc: func() time.Time { return time.Now().In(istLoc) },
 	}
 
