@@ -29,14 +29,14 @@ import (
 
 func main() {
 	// 0. Set Global Application Timezone to Sri Lanka (+05:30)
-	// This forces GORM's time.Now() to always use IST for CreatedAt/UpdatedAt
+	// This forces time.Now() to always use IST (+05:30) for all timestamps
 	loc, err := time.LoadLocation("Asia/Colombo")
 	if err != nil {
-		log.Printf("⚠️  Could not load Asia/Colombo timezone, falling back to UTC: %v", err)
-	} else {
-		time.Local = loc
-		log.Println("🕒 System timezone set to Asia/Colombo (+05:30)")
+		loc = time.FixedZone("Asia/Colombo", 5*3600+30*60)
+		log.Printf("⚠️  Could not load Asia/Colombo tzdata, using fixed offset +05:30: %v", err)
 	}
+	time.Local = loc
+	log.Println("🕒 System timezone set to Asia/Colombo (+05:30)")
 
 	// 0. Load Environment Variables
 	if err := godotenv.Load(); err != nil {

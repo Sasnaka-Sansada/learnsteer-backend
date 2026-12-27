@@ -16,15 +16,43 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+// istLocation returns the Asia/Colombo (+05:30) time.Location, falling back to a fixed offset
+// when tzdata is not installed in the container image.
+func istLocation() *time.Location {
+	loc, err := time.LoadLocation("Asia/Colombo")
+	if err != nil {
+		return time.FixedZone("Asia/Colombo", 5*3600+30*60)
+	}
+	return loc
+}
+
+// withISTTimeZone ensures a PostgreSQL DSN includes TimeZone=Asia/Colombo (+05:30).
+func withISTTimeZone(dsn string) string {
+	lower := strings.ToLower(dsn)
+	if strings.Contains(lower, "timezone=") {
+		return dsn
+	}
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + "TimeZone=Asia/Colombo"
+	}
+	return dsn + " TimeZone=Asia/Colombo"
+}
+
 // NewPostgresDB initializes the database connection with cost-saving pooling settings
 func NewPostgresDB() (*gorm.DB, error) {
+	istLoc := istLocation()
 	config := &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info),
+		Logger:  logger.Default.LogMode(logger.Info),
+		NowFunc: func() time.Time { return time.Now().In(istLoc) },
 	}
 
 	var dsn string
 	if dbURL := os.Getenv("DATABASE_URL"); strings.TrimSpace(dbURL) != "" {
-		dsn = strings.TrimSpace(dbURL)
+		dsn = withISTTimeZone(strings.TrimSpace(dbURL))
 	} else if os.Getenv("DB_HOST") != "" {
 		sslMode := os.Getenv("DB_SSLMODE")
 		if sslMode == "" {
