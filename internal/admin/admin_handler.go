@@ -79,6 +79,8 @@ func (h *Handler) RegisterRoutes(apiV1 *gin.RouterGroup) {
 			protected.PUT("/role-permissions", h.UpdateRolePermissions)
 			protected.GET("/banners", h.GetPublicBanners)
 			protected.PUT("/banners", h.UpdateBanners)
+			protected.GET("/users", h.requireFeature("students"), h.ListUsers)
+			protected.GET("/users/:id", h.requireFeature("students"), h.GetUserDetail)
 			protected.GET("/invite-codes", h.requireFeature("invite_codes"), h.ListInviteCodes)
 			protected.POST("/invite-codes", h.requireFeature("invite_codes"), h.CreateInviteCode)
 			protected.DELETE("/invite-codes/:id", h.requireFeature("invite_codes"), h.RevokeInviteCode)
@@ -570,6 +572,201 @@ func (h *Handler) GetPublicMetrics(c *gin.Context) {
 			"step":  "signed_up",
 			"label": "Account Created",
 			"count": totalUsers,
+		},
+	})
+}
+
+// ListUsers returns recently signed-up students with basic progress summary.
+func (h *Handler) ListUsers(c *gin.Context) {
+	search := strings.TrimSpace(strings.ToLower(c.Query("search")))
+	limit := 50
+	if raw := c.Query("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+
+	offset := 0
+	if raw := c.Query("offset"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 && n <= 100000 {
+			offset = n
+		}
+	}
+
+	query := h.db.Model(&auth.User{}).Order("created_at DESC, id DESC").Limit(limit).Offset(offset)
+	if search != "" {
+		like := "%" + escapeLike(search) + "%"
+		query = query.Where(
+			`LOWER(first_name) LIKE ? ESCAPE '\' OR LOWER(last_name) LIKE ? ESCAPE '\' OR LOWER(email) LIKE ? ESCAPE '\' OR LOWER(student_id) LIKE ? ESCAPE '\' OR LOWER(district) LIKE ? ESCAPE '\' OR LOWER(stream) LIKE ? ESCAPE '\'`,
+			like, like, like, like, like, like,
+		)
+	}
+
+	var users []auth.User
+	if err := query.Find(&users).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to load users"})
+		return
+	}
+
+	userIDs := make([]uint, 0, len(users))
+	for _, u := range users {
+		userIDs = append(userIDs, u.ID)
+	}
+
+	type quizStat struct {
+		UserID uint
+		Count  int64
+		Avg    float64
+	}
+	quizStatsMap := make(map[uint]quizStat, len(userIDs))
+	lessonCountMap := make(map[uint]int64, len(userIDs))
+
+	if len(userIDs) > 0 {
+		var qStats []quizStat
+		if err := h.db.Table("submissions").
+			Select("user_id, COUNT(*) as count, COALESCE(AVG(score), 0) as avg").
+			Where("user_id IN ?", userIDs).
+			Group("user_id").
+			Scan(&qStats).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to load users"})
+			return
+		}
+		for _, s := range qStats {
+			quizStatsMap[s.UserID] = s
+		}
+
+		type lessonStat struct {
+			UserID uint
+			Count  int64
+		}
+		var lStats []lessonStat
+		if err := h.db.Table("lesson_progress").
+			Select("user_id, COUNT(*) as count").
+			Where("user_id IN ? AND is_completed = ?", userIDs, true).
+			Group("user_id").
+			Scan(&lStats).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to load users"})
+			return
+		}
+		for _, s := range lStats {
+			lessonCountMap[s.UserID] = s.Count
+		}
+	}
+
+	rows := make([]gin.H, 0, len(users))
+	for _, u := range users {
+		qs := quizStatsMap[u.ID]
+		rows = append(rows, gin.H{
+			"id":                u.ID,
+			"student_id":        u.StudentID,
+			"nickname":          u.Nickname,
+			"first_name":        u.FirstName,
+			"last_name":         u.LastName,
+			"email":             u.Email,
+			"stream":            u.Stream,
+			"medium":            u.Medium,
+			"district":          u.District,
+			"al_year":           u.ALYear,
+			"picture":           u.Picture,
+			"day_streak":        u.DayStreak,
+			"xp":                u.XP,
+			"island_rank":       u.IslandRank,
+			"created_at":        u.CreatedAt,
+			"quiz_count":        qs.Count,
+			"avg_score":         round1(qs.Avg),
+			"completed_lessons": lessonCountMap[u.ID],
+		})
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    rows,
+	})
+}
+
+// escapeLike makes \, % and _ match literally in a LIKE pattern that uses ESCAPE '\'.
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "%", `\%`)
+	return strings.ReplaceAll(s, "_", `\_`)
+}
+
+// studentProfileView is the allow-list of student fields an admin may see.
+// National ID, phone numbers, date of birth, gender and Google ID are left out on purpose.
+func studentProfileView(u auth.User) gin.H {
+	return gin.H{
+		"id":             u.ID,
+		"student_id":     u.StudentID,
+		"nickname":       u.Nickname,
+		"first_name":     u.FirstName,
+		"last_name":      u.LastName,
+		"email":          u.Email,
+		"stream":         u.Stream,
+		"medium":         u.Medium,
+		"al_year":        u.ALYear,
+		"al_attempt":     u.ALAttempt,
+		"district":       u.District,
+		"school":         u.School,
+		"city":           u.City,
+		"picture":        u.Picture,
+		"picture_status": u.PictureStatus,
+		"day_streak":     u.DayStreak,
+		"xp":             u.XP,
+		"island_rank":    u.IslandRank,
+		"created_at":     u.CreatedAt,
+		"last_active_at": u.LastActiveAt,
+	}
+}
+
+// GetUserDetail returns a single student's profile (allow-listed fields) and progress.
+func (h *Handler) GetUserDetail(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid user ID"})
+		return
+	}
+
+	var u auth.User
+	if err := h.db.First(&u, id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "User not found"})
+		return
+	}
+
+	type subRow struct {
+		ID        uint      `json:"id"`
+		QuizID    uint      `json:"quiz_id"`
+		Score     int       `json:"score"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	var recentSubs []subRow
+	h.db.Table("submissions").
+		Select("id, quiz_id, score, created_at").
+		Where("user_id = ?", u.ID).
+		Order("created_at DESC").
+		Limit(20).
+		Scan(&recentSubs)
+
+	var totalSubs int64
+	var avgScore float64
+	h.db.Table("submissions").Where("user_id = ?", u.ID).Count(&totalSubs)
+	h.db.Table("submissions").Select("COALESCE(AVG(score), 0)").Where("user_id = ?", u.ID).Scan(&avgScore)
+
+	var completedLessons int64
+	h.db.Table("lesson_progress").Where("user_id = ? AND is_completed = ?", u.ID, true).Count(&completedLessons)
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"profile": studentProfileView(u),
+			"progress": gin.H{
+				"total_submissions":  totalSubs,
+				"avg_score":          round1(avgScore),
+				"completed_lessons":  completedLessons,
+				"day_streak":         u.DayStreak,
+				"xp":                 u.XP,
+				"island_rank":        u.IslandRank,
+				"recent_submissions": recentSubs,
+			},
 		},
 	})
 }
@@ -1443,10 +1640,13 @@ var allAdminFeatures = []string{
 	"data_analysis",
 	"photo_approvals",
 	"invite_codes",
+	"students",
 }
 
+// "students" (student records) is granted to super_admin only by default.
+// Other roles get it only when a super admin ticks it in the permissions screen.
 var defaultRoleFeatures = map[string][]string{
-	"super_admin":   {"overview", "onboarding", "next_feature", "data_analysis", "photo_approvals", "invite_codes"},
+	"super_admin":   {"overview", "onboarding", "next_feature", "data_analysis", "photo_approvals", "invite_codes", "students"},
 	"admin":         {"overview", "onboarding", "next_feature", "photo_approvals", "invite_codes"},
 	"developer":     {"overview", "onboarding", "next_feature", "data_analysis"},
 	"data_analyst":  {"overview", "onboarding", "next_feature", "data_analysis"},
