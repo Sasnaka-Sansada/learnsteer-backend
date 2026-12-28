@@ -239,3 +239,4 @@ func TestUpdateStudentProfile(t *testing.T) {
 		t.Errorf("Expected student_id %s to remain unchanged, got %s", student.StudentID, updated.StudentID)
 	}
 }
+

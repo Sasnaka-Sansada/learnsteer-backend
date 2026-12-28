@@ -52,6 +52,9 @@ type User struct {
 	IslandRank   int        `gorm:"default:0" json:"island_rank"`
 	XP           int        `gorm:"default:0" json:"xp"`
 	LastActiveAt *time.Time `gorm:"index" json:"last_active_at,omitempty"`
+
+	// Incremented on password reset to invalidate all previously issued JWTs
+	TokenVersion int `gorm:"not null;default:0" json:"-"`
 }
 
 // SSOTicket represents a short-lived token for cross-service authentication
@@ -78,4 +81,14 @@ type UserSession struct {
 	Status      string     `gorm:"size:20;index;not null;default:'active'" json:"status"` // active | logged_out
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+// PasswordResetToken stores hashed single-use password reset tokens with short expiry.
+type PasswordResetToken struct {
+	ID        uint      `gorm:"primaryKey"`
+	UserID    uint      `gorm:"index;not null"`
+	TokenHash string    `gorm:"uniqueIndex;size:64;not null"`
+	ExpiresAt time.Time `gorm:"index;not null"`
+	Used      bool      `gorm:"default:false;not null"`
+	CreatedAt time.Time
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/lesson"
 	authmw "github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/database"
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/email"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/middleware" // Added Middleware
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/progress"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/quiz"
@@ -67,6 +68,7 @@ func main() {
 			&quiz.Option{},
 			&auth.SSOTicket{},
 			&auth.UserSession{},
+			&auth.PasswordResetToken{},
 			&lesson.Subject{},
 			&lesson.Unit{},
 			&lesson.Lesson{},
@@ -89,11 +91,23 @@ func main() {
 	}()
 
 	// 3. Initialize Services & Handlers (Dependency Injection)
+	if email.IsProduction() {
+		if strings.TrimSpace(os.Getenv("FRONTEND_URL")) == "" {
+			log.Println("⚠️ FRONTEND_URL is not set in production; password reset emails will not be sent until configured")
+		}
+		if strings.TrimSpace(os.Getenv("SMTP_HOST")) == "" || strings.TrimSpace(os.Getenv("SMTP_USER")) == "" || os.Getenv("SMTP_PASSWORD") == "" {
+			log.Println("⚠️ SMTP_HOST/SMTP_USER/SMTP_PASSWORD not set in production; password reset emails will fail until configured")
+		}
+	}
+
 	// Auth Module
 	authService := auth.NewService(db)
 	authHandler := auth.NewHandler(authService)
 	authmw.SetTokenRevocationChecker(authService.IsTokenRevoked)
+	authmw.SetTokenVersionChecker(authService.IsTokenVersionValid)
 	authmw.SetActivityTracker(authService.TouchUserActivity)
+	middleware.SetTokenRevocationChecker(authService.IsTokenRevoked)
+	middleware.SetTokenVersionChecker(authService.IsTokenVersionValid)
 
 	// Quiz Module (reads quizzes/questions/options from Strapi CMS DB when configured; attempts/leaderboards from Common Student DB)
 	quizService := quiz.NewService(db)

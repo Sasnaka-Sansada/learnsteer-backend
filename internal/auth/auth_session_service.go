@@ -123,6 +123,18 @@ func (s *Service) IsTokenRevoked(tokenHash string) bool {
 	return count > 0
 }
 
+// IsTokenVersionValid returns true if the JWT's token version matches the user's current TokenVersion.
+func (s *Service) IsTokenVersionValid(userID uint, tokenVersion int) bool {
+	if userID == 0 || s.db == nil {
+		return false
+	}
+	var user User
+	if err := s.db.Select("id, token_version").First(&user, userID).Error; err != nil {
+		return false
+	}
+	return user.TokenVersion == tokenVersion
+}
+
 // TouchUserActivity updates users.last_active_at at most once every 2 minutes per user.
 func (s *Service) TouchUserActivity(studentID string) {
 	if studentID == "" || s.db == nil {

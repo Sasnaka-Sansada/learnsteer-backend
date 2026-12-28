@@ -10,9 +10,11 @@ import (
 	"log"
 	"math/big"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/email"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/api/idtoken"
 	"gorm.io/gorm"
@@ -307,6 +309,7 @@ func (s *Service) generateJWT(user User) (string, error) {
 		"role":       user.Role,
 		"medium":     user.Medium,
 		"stream":     user.Stream,
+		"tv":         user.TokenVersion,
 		"exp":        time.Now().Add(time.Hour * 24).Unix(),
 		"iat":        time.Now().Unix(),
 	}
@@ -646,4 +649,161 @@ func (s *Service) GoogleLogin(ctx context.Context, idToken string) (string, *Use
 	}
 
 	return token, &user, nil
+}
+
+// ---------------------------------------------------------------------------
+// Forgot Password / Email Reset Flow
+// ---------------------------------------------------------------------------
+
+func hashResetToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+// RequestPasswordReset generates a single-use 15-minute reset token and emails the reset link.
+// If the email is not registered, it returns nil to prevent account enumeration.
+func (s *Service) RequestPasswordReset(userEmail string) error {
+	normalized := strings.TrimSpace(strings.ToLower(userEmail))
+	if normalized == "" {
+		return errors.New("email is required")
+	}
+
+	var user User
+	if err := s.db.Where("LOWER(email) = ?", normalized).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+
+	rawBytes := make([]byte, 32)
+	if _, err := rand.Read(rawBytes); err != nil {
+		return fmt.Errorf("failed to generate reset token: %w", err)
+	}
+	rawToken := hex.EncodeToString(rawBytes)
+	tokenHash := hashResetToken(rawToken)
+
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		// Invalidate any previous unused reset tokens for this user
+		if err := tx.Model(&PasswordResetToken{}).
+			Where("user_id = ? AND used = ?", user.ID, false).
+			Update("used", true).Error; err != nil {
+			return err
+		}
+
+		record := PasswordResetToken{
+			UserID:    user.ID,
+			TokenHash: tokenHash,
+			ExpiresAt: time.Now().Add(15 * time.Minute),
+			Used:      false,
+		}
+		return tx.Create(&record).Error
+	})
+	if err != nil {
+		return fmt.Errorf("failed to store reset token: %w", err)
+	}
+
+	frontendURL := strings.TrimRight(strings.TrimSpace(os.Getenv("FRONTEND_URL")), "/")
+	if frontendURL == "" {
+		if email.IsProduction() {
+			return errors.New("FRONTEND_URL is not configured in production")
+		}
+		frontendURL = "http://localhost:5173"
+	}
+	resetLink := fmt.Sprintf("%s/reset-password?token=%s", frontendURL, rawToken)
+
+	if err := email.SendPasswordResetEmail(user.Email, user.FirstName, resetLink); err != nil {
+		return fmt.Errorf("failed to send reset email: %w", err)
+	}
+	return nil
+}
+
+// VerifyPasswordResetToken checks if a reset token is valid, unused, and not expired.
+func (s *Service) VerifyPasswordResetToken(rawToken string) error {
+	trimmed := strings.TrimSpace(rawToken)
+	if trimmed == "" {
+		return errors.New("reset token is required")
+	}
+
+	var record PasswordResetToken
+	err := s.db.Where("token_hash = ? AND used = ? AND expires_at > ?", hashResetToken(trimmed), false, time.Now()).
+		First(&record).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("invalid or expired reset token")
+		}
+		return err
+	}
+	return nil
+}
+
+// ResetPassword atomically consumes the reset token, updates the user's password hash,
+// invalidates any remaining reset tokens, increments TokenVersion to revoke all JWTs,
+// and logs out all active UserSession records for that user.
+func (s *Service) ResetPassword(rawToken, newPassword string) error {
+	trimmed := strings.TrimSpace(rawToken)
+	if trimmed == "" {
+		return errors.New("reset token is required")
+	}
+	if len(newPassword) < 6 {
+		return errors.New("new password must be at least 6 characters")
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash new password: %w", err)
+	}
+
+	tokenHash := hashResetToken(trimmed)
+	now := time.Now()
+
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var record PasswordResetToken
+		if err := tx.Select("id, user_id").
+			Where("token_hash = ? AND used = ? AND expires_at > ?", tokenHash, false, now).
+			First(&record).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("invalid or expired reset token")
+			}
+			return err
+		}
+
+		// Atomic conditional consume so concurrent requests cannot both succeed.
+		res := tx.Model(&PasswordResetToken{}).
+			Where("id = ? AND token_hash = ? AND used = ? AND expires_at > ?", record.ID, tokenHash, false, now).
+			Update("used", true)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return errors.New("invalid or expired reset token")
+		}
+
+		if err := tx.Model(&User{}).Where("id = ?", record.UserID).
+			Updates(map[string]interface{}{
+				"password_hash": string(hashedPassword),
+				"token_version": gorm.Expr("token_version + 1"),
+			}).Error; err != nil {
+			return err
+		}
+
+		// Invalidate any other unused reset tokens for this user.
+		if err := tx.Model(&PasswordResetToken{}).
+			Where("user_id = ? AND used = ?", record.UserID, false).
+			Update("used", true).Error; err != nil {
+			return err
+		}
+
+		// End all existing active sessions for this user.
+		if err := tx.Model(&UserSession{}).
+			Where("user_id = ? AND status = ?", record.UserID, "active").
+			Updates(map[string]interface{}{
+				"status":    "logged_out",
+				"logout_at": now,
+			}).Error; err != nil {
+			return err
+		}
+
+		return nil
+	})
 }
