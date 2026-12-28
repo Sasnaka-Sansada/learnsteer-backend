@@ -640,7 +640,7 @@ func (h *Handler) ListUsers(c *gin.Context) {
 			Count  int64
 		}
 		var lStats []lessonStat
-		if err := h.db.Table("lesson_progress").
+		if err := h.db.Table("user_lesson_progress").
 			Select("user_id, COUNT(*) as count").
 			Where("user_id IN ? AND is_completed = ?", userIDs, true).
 			Group("user_id").
@@ -752,7 +752,7 @@ func (h *Handler) GetUserDetail(c *gin.Context) {
 	h.db.Table("submissions").Select("COALESCE(AVG(score), 0)").Where("user_id = ?", u.ID).Scan(&avgScore)
 
 	var completedLessons int64
-	h.db.Table("lesson_progress").Where("user_id = ? AND is_completed = ?", u.ID, true).Count(&completedLessons)
+	h.db.Table("user_lesson_progress").Where("user_id = ? AND is_completed = ?", u.ID, true).Count(&completedLessons)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
