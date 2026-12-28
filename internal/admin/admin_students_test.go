@@ -30,7 +30,7 @@ func newTestHandler(t *testing.T) *Handler {
 	}
 	for _, stmt := range []string{
 		`CREATE TABLE submissions (id INTEGER PRIMARY KEY, user_id INTEGER, quiz_id INTEGER, score INTEGER, created_at DATETIME)`,
-		`CREATE TABLE lesson_progress (id INTEGER PRIMARY KEY, user_id INTEGER, is_completed BOOLEAN)`,
+		`CREATE TABLE user_lesson_progress (id INTEGER PRIMARY KEY, user_id INTEGER, is_completed BOOLEAN)`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
 			t.Fatalf("create table: %v", err)
