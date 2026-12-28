@@ -52,6 +52,9 @@ type User struct {
 	IslandRank   int        `gorm:"default:0" json:"island_rank"`
 	XP           int        `gorm:"default:0" json:"xp"`
 	LastActiveAt *time.Time `gorm:"index" json:"last_active_at,omitempty"`
+
+	// Incremented on password reset to invalidate all previously issued JWTs
+	TokenVersion int `gorm:"not null;default:0" json:"-"`
 }
 
 // SSOTicket represents a short-lived token for cross-service authentication

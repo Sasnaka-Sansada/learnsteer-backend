@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -14,9 +15,19 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	resetPairCooldown      = 60 * time.Second
+	resetEmailLimitWindow  = 15 * time.Minute
+	resetEmailMaxRequests  = 3
+	resetIPLimitWindow     = 15 * time.Minute
+	resetIPMaxRequests     = 10
+	genericResetOKMessage  = "If an account with that email exists, a password reset link has been sent."
+)
+
 // Handler holds the service dependency
 type Handler struct {
 	service      *Service
+	resetMu      sync.Mutex
 	resetLimiter *cache.Cache
 }
 
@@ -40,7 +51,6 @@ type CreateStudentRequest struct {
 type UpdateStudentRequest struct {
 	FirstName      string      `json:"first_name"`
 	LastName       string      `json:"last_name"`
-	NIC            string      `json:"nic"`
 	Phone          string      `json:"phone"`
 	WhatsappNumber string      `json:"whatsapp_number"`
 	District       string      `json:"district"`
@@ -115,6 +125,10 @@ type ForgotPasswordRequest struct {
 	Email string `json:"email" binding:"required,email"`
 }
 
+type VerifyResetTokenRequest struct {
+	Token string `json:"token" binding:"required"`
+}
+
 type ResetPasswordRequest struct {
 	Token       string `json:"token" binding:"required"`
 	NewPassword string `json:"new_password" binding:"required,min=6"`
@@ -140,7 +154,7 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		authGroup.POST("/check-nic", h.CheckNIC)
 		authGroup.POST("/verify-password", h.VerifyPassword)
 		authGroup.POST("/forgot-password", h.ForgotPassword)
-		authGroup.GET("/verify-reset-token", h.VerifyResetToken)
+		authGroup.POST("/verify-reset-token", h.VerifyResetToken)
 		authGroup.POST("/reset-password", h.ResetPassword)
 		authGroup.GET("/profile/:student_id", h.GetProfile)
 		// The React app calls this to trade the ticket for a JWT
@@ -289,7 +303,6 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 	dto := UpdateStudentDTO{
 		FirstName:      req.FirstName,
 		LastName:       req.LastName,
-		NIC:            req.NIC,
 		Phone:          phone,
 		WhatsappNumber: whatsappNumber,
 		District:       req.District,
@@ -320,10 +333,6 @@ func (h *Handler) UpdateStudent(c *gin.Context) {
 
 	// 4. Call Service Logic
 	if err := h.service.UpdateStudent(userID, dto); err != nil {
-		if errors.Is(err, ErrNICAlreadyExists) {
-			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-			return
-		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -439,7 +448,6 @@ func (h *Handler) GoogleAuth(c *gin.Context) {
 			"first_name": user.FirstName,
 			"last_name":  user.LastName,
 			"email":      user.Email,
-			"nic":        user.NIC,
 			"role":       user.Role,
 			"medium":     user.Medium,
 			"stream":     user.Stream,
@@ -790,7 +798,57 @@ func (h *Handler) Logout(c *gin.Context) {
 	})
 }
 
+// allowPasswordReset checks per-(IP, email), overall per-email, and overall per-IP limits.
+// Limits are kept in per-instance memory.
+func (h *Handler) allowPasswordReset(ip, normalizedEmail string) bool {
+	h.resetMu.Lock()
+	defer h.resetMu.Unlock()
+
+	pairKey := fmt.Sprintf("pwdreset:pair:%s:%s", ip, normalizedEmail)
+	emailKey := fmt.Sprintf("pwdreset:email:%s", normalizedEmail)
+	ipKey := fmt.Sprintf("pwdreset:ip:%s", ip)
+
+	if _, found := h.resetLimiter.Get(pairKey); found {
+		return false
+	}
+
+	emailCount := 0
+	if raw, found := h.resetLimiter.Get(emailKey); found {
+		if c, ok := raw.(int); ok {
+			emailCount = c
+		}
+	}
+	if emailCount >= resetEmailMaxRequests {
+		return false
+	}
+
+	ipCount := 0
+	if raw, found := h.resetLimiter.Get(ipKey); found {
+		if c, ok := raw.(int); ok {
+			ipCount = c
+		}
+	}
+	if ipCount >= resetIPMaxRequests {
+		return false
+	}
+
+	h.resetLimiter.Set(pairKey, true, resetPairCooldown)
+	if emailCount == 0 {
+		h.resetLimiter.Set(emailKey, 1, resetEmailLimitWindow)
+	} else {
+		_, _ = h.resetLimiter.IncrementInt(emailKey, 1)
+	}
+	if ipCount == 0 {
+		h.resetLimiter.Set(ipKey, 1, resetIPLimitWindow)
+	} else {
+		_, _ = h.resetLimiter.IncrementInt(ipKey, 1)
+	}
+
+	return true
+}
+
 // ForgotPassword initiates a password reset email if the account exists.
+// Always returns the same generic 200 response on valid, rate-allowed requests even if sending fails.
 func (h *Handler) ForgotPassword(c *gin.Context) {
 	var req ForgotPasswordRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -799,29 +857,30 @@ func (h *Handler) ForgotPassword(c *gin.Context) {
 	}
 
 	normalizedEmail := strings.TrimSpace(strings.ToLower(req.Email))
-	rateKey := fmt.Sprintf("pwdreset:%s:%s", c.ClientIP(), normalizedEmail)
-	if _, found := h.resetLimiter.Get(rateKey); found {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Please wait 60 seconds before requesting another reset email"})
+	if !h.allowPasswordReset(c.ClientIP(), normalizedEmail) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many password reset requests. Please try again later."})
 		return
 	}
-	h.resetLimiter.Set(rateKey, true, cache.DefaultExpiration)
 
 	if err := h.service.RequestPasswordReset(normalizedEmail); err != nil {
 		log.Printf("❌ ForgotPassword error for '%s': %v", normalizedEmail, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process password reset request"})
-		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"message": "If an account with that email exists, a password reset link has been sent.",
+		"message": genericResetOKMessage,
 	})
 }
 
 // VerifyResetToken checks whether a password reset token is still valid and unused.
+// Uses POST with the token in the JSON body so tokens are not written to request URL logs.
 func (h *Handler) VerifyResetToken(c *gin.Context) {
-	token := c.Query("token")
-	if err := h.service.VerifyPasswordResetToken(token); err != nil {
+	var req VerifyResetTokenRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"valid": false, "error": "Reset token is required"})
+		return
+	}
+	if err := h.service.VerifyPasswordResetToken(req.Token); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"valid": false, "error": err.Error()})
 		return
 	}

@@ -409,7 +409,7 @@
           "Authentication & SSO"
         ],
         "summary": "Request Password Reset Email",
-        "description": "Sends a single-use 15-minute password reset link to the user's registered email address. Rate-limited to once every 60 seconds per IP and email.",
+        "description": "Sends a single-use 15-minute password reset link to the user's registered email address. Rate-limited per IP+email (1/60s), per email (3/15m), and per IP (10/15m).",
         "requestBody": {
           "required": true,
           "content": {
@@ -432,7 +432,7 @@
         },
         "responses": {
           "200": {
-            "description": "Reset email dispatched (returns generic success even if email is not registered)",
+            "description": "Always returns the same generic success message even if the email is not registered or sending fails",
             "content": {
               "application/json": {
                 "example": {
@@ -446,29 +446,37 @@
             "description": "Invalid email format"
           },
           "429": {
-            "description": "Rate limit exceeded (wait 60 seconds)"
+            "description": "Rate limit exceeded"
           }
         }
       }
     },
     "/auth/verify-reset-token": {
-      "get": {
+      "post": {
         "tags": [
           "Authentication & SSO"
         ],
         "summary": "Verify Password Reset Token",
-        "description": "Checks whether a password reset token from an email link is valid, unused, and not expired.",
-        "parameters": [
-          {
-            "name": "token",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "example": "a1b2c3d4e5f6..."
+        "description": "Checks whether a password reset token from an email link is valid, unused, and not expired. Accepts the token in the JSON body so it is not written to URL logs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "example": "a1b2c3d4e5f6..."
+                  }
+                }
+              }
+            }
           }
-        ],
+        },
         "responses": {
           "200": {
             "description": "Token is valid",
@@ -492,7 +500,7 @@
           "Authentication & SSO"
         ],
         "summary": "Reset Password with Token",
-        "description": "Sets a new password using a valid single-use reset token and invalidates the token.",
+        "description": "Atomically consumes a valid single-use reset token, sets a new password, invalidates all remaining reset tokens, and ends all existing sessions and JWTs for the user.",
         "requestBody": {
           "required": true,
           "content": {

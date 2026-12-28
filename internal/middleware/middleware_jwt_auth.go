@@ -20,6 +20,15 @@ func SetTokenRevocationChecker(fn func(tokenHash string) bool) {
 	tokenRevocationChecker = fn
 }
 
+// tokenVersionChecker is an optional hook (wired in main.go) that checks
+// whether a JWT's "tv" claim matches the user's current token version.
+var tokenVersionChecker func(userID uint, tokenVersion int) bool
+
+// SetTokenVersionChecker registers a callback used by RequireAuth to reject tokens issued before a password reset.
+func SetTokenVersionChecker(fn func(userID uint, tokenVersion int) bool) {
+	tokenVersionChecker = fn
+}
+
 // activityTracker is an optional hook (wired in main.go) that updates a user's
 // last_active_at timestamp (throttled in the service layer).
 var activityTracker func(studentID string)
@@ -63,6 +72,21 @@ func RequireAuth() gin.HandlerFunc {
 		// Store raw token and claims in Gin Context for downstream handlers (e.g. /auth/logout)
 		c.Set("raw_token", tokenString)
 		if claims, ok := token.Claims.(jwt.MapClaims); ok {
+			if tokenVersionChecker != nil {
+				var userID uint
+				if sub, ok := claims["sub"].(float64); ok && sub > 0 {
+					userID = uint(sub)
+				}
+				tv := 0
+				if rawTV, ok := claims["tv"].(float64); ok {
+					tv = int(rawTV)
+				}
+				if userID == 0 || !tokenVersionChecker(userID, tv) {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Token has been invalidated"})
+					return
+				}
+			}
+
 			c.Set("user_id", claims["sub"])
 			c.Set("user_role", claims["role"])
 			if iat, ok := claims["iat"].(float64); ok {

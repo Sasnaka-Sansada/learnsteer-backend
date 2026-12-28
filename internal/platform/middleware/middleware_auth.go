@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,6 +11,19 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 )
+
+var tokenRevocationChecker func(tokenHash string) bool
+var tokenVersionChecker func(userID uint, tokenVersion int) bool
+
+// SetTokenRevocationChecker registers a callback to reject explicitly logged-out JWTs.
+func SetTokenRevocationChecker(fn func(tokenHash string) bool) {
+	tokenRevocationChecker = fn
+}
+
+// SetTokenVersionChecker registers a callback to reject JWTs issued before a password reset.
+func SetTokenVersionChecker(fn func(userID uint, tokenVersion int) bool) {
+	tokenVersionChecker = fn
+}
 
 // AuthMiddleware validates the JWT token in the Authorization header
 func AuthMiddleware() gin.HandlerFunc {
@@ -52,8 +67,31 @@ func AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
+		// Reject explicitly logged-out tokens
+		if tokenRevocationChecker != nil {
+			sum := sha256.Sum256([]byte(tokenString))
+			if tokenRevocationChecker(hex.EncodeToString(sum[:])) {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Token has been logged out"})
+				return
+			}
+		}
+
 		// 4. Set Claims to Context
 		if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
+			if tokenVersionChecker != nil {
+				var userID uint
+				if sub, ok := claims["sub"].(float64); ok && sub > 0 {
+					userID = uint(sub)
+				}
+				tv := 0
+				if rawTV, ok := claims["tv"].(float64); ok {
+					tv = int(rawTV)
+				}
+				if userID == 0 || !tokenVersionChecker(userID, tv) {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Token has been invalidated"})
+					return
+				}
+			}
 			// Add useful claims to context for handlers to use
 			if sub, ok := claims["sub"]; ok {
 				c.Set("userID", sub)
