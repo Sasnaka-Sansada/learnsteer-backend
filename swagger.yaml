@@ -59,6 +59,54 @@ paths:
                 cms_database: connected
                 time: "2026-11-28T01:30:00+05:30"
 
+  /wakeup:
+    get:
+      tags: [Health & System]
+      summary: DB Serverless Pre-Warm
+      responses:
+        '200':
+          description: Pre-warm successful
+          content:
+            application/json:
+              example:
+                message: Server warmed up successfully
+
+  /public/config:
+    get:
+      tags: [Public Config]
+      summary: Get Dynamic Landing Page Configuration
+      responses:
+        '200':
+          description: Landing page branding, headlines, and metrics
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  platform_name: "LearnSteer by Sasnaka Sansada"
+                  tagline: "Free A/L Students Sri Lanka - Learn Smarter. Score Higher."
+                  badge: "Official Platform For Sri Lankan Students"
+                  stats:
+                    students_enrolled: "+50,000"
+                    video_lessons: "+1,200"
+                    past_papers: "+500"
+
+  /public/about:
+    get:
+      tags: [Public Config]
+      summary: Get Dynamic About Page Content
+      responses:
+        '200':
+          description: About page mission, vision, story, and core pillars
+
+  /public/contact:
+    get:
+      tags: [Public Config]
+      summary: Get Dynamic Contact & Support Information
+      responses:
+        '200':
+          description: Support phone, hotline, email, and office address
+
   /metrics/public:
     get:
       tags: [Public Config]
@@ -114,7 +162,7 @@ paths:
                 event_type:
                   type: string
                   enum: [view, vote]
-                  description: Event type: view or vote
+                  description: "Event type: view or vote"
                 route:
                   type: string
                   description: Route where the event occurred
@@ -240,6 +288,7 @@ paths:
                     xp: 1500
                     island_rank: 5
                     created_at: "2026-11-28T01:30:00+05:30"
+
   /admin/users/{id}:
     get:
       tags: [B2B SSO Tickets]
@@ -294,6 +343,7 @@ paths:
                         quiz_id: 1
                         score: 85
                         created_at: "2026-11-28T01:30:00+05:30"
+
   /admin/invite-codes:
     get:
       tags: [B2B SSO Tickets]
@@ -377,54 +427,6 @@ paths:
                 success: true
                 message: Invite code revoked
 
-  /wakeup:
-    get:
-      tags: [Health & System]
-      summary: DB Serverless Pre-Warm
-      responses:
-        '200':
-          description: Pre-warm successful
-          content:
-            application/json:
-              example:
-                message: Server warmed up successfully
-
-  /public/config:
-    get:
-      tags: [Public Config]
-      summary: Get Dynamic Landing Page Configuration
-      responses:
-        '200':
-          description: Landing page branding, headlines, and metrics
-          content:
-            application/json:
-              example:
-                success: true
-                data:
-                  platform_name: "LearnSteer by Sasnaka Sansada"
-                  tagline: "Free A/L Students Sri Lanka - Learn Smarter. Score Higher."
-                  badge: "Official Platform For Sri Lankan Students"
-                  stats:
-                    students_enrolled: "+50,000"
-                    video_lessons: "+1,200"
-                    past_papers: "+500"
-
-  /public/about:
-    get:
-      tags: [Public Config]
-      summary: Get Dynamic About Page Content
-      responses:
-        '200':
-          description: About page mission, vision, story, and core pillars
-
-  /public/contact:
-    get:
-      tags: [Public Config]
-      summary: Get Dynamic Contact & Support Information
-      responses:
-        '200':
-          description: Support phone, hotline, email, and office address
-
   /auth/create-student:
     post:
       tags: [Authentication & SSO]
@@ -458,7 +460,7 @@ paths:
     put:
       tags: [Authentication & SSO]
       summary: Update Student Profile (Profile Enrichment)
-      description: Update secondary demographics (school, district, phone, etc.) once the student is active. Protected by JWT.
+      description: Update secondary demographics once student is registered. Requires JWT Bearer token.
       security:
         - BearerAuth: []
       requestBody:
@@ -487,7 +489,7 @@ paths:
     post:
       tags: [Authentication & SSO]
       summary: Student / Admin Login
-      description: Authenticates a student or admin using their Nickname, Email, or NIC along with their password.
+      description: Authenticates student or admin using Nickname, Email, or NIC with password.
       requestBody:
         required: true
         content:
@@ -522,7 +524,8 @@ paths:
     post:
       tags: [Authentication & SSO]
       summary: Student / Admin Logout
-      description: Invalidates the caller's current Bearer JWT token and records logout metadata in the `user_sessions` table. Accepts an empty body (`Content-Length: 0`).
+      description: |
+        Invalidates the caller's current Bearer JWT token and records logout metadata in the user_sessions table. Accepts an empty body (Content-Length: 0).
       security:
         - BearerAuth: []
       responses:
@@ -874,15 +877,21 @@ paths:
               type: object
               required: [quiz_id, answers]
               properties:
-                quiz_id: { type: integer, example: 1 }
+                quiz_id:
+                  type: integer
+                  example: 1
                 answers:
                   type: array
                   items:
                     type: object
                     required: [question_id]
                     properties:
-                      question_id: { type: integer, example: 10 }
-                      selected_option: { type: string, example: "b" }
+                      question_id:
+                        type: integer
+                        example: 10
+                      selected_option:
+                        type: string
+                        example: "b"
       responses:
         '201':
           description: Quiz graded successfully with final score and timing logs
@@ -911,7 +920,9 @@ paths:
               type: object
               required: [nic]
               properties:
-                nic: { type: string, example: "200512345678" }
+                nic:
+                  type: string
+                  example: "200512345678"
       responses:
         '201':
           description: SSO ticket issued successfully

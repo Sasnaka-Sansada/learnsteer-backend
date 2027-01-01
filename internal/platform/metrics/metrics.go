@@ -3,8 +3,10 @@
 package metrics
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -97,4 +99,95 @@ func Handler(token string) gin.HandlerFunc {
 		}
 		h.ServeHTTP(c.Writer, c.Request)
 	}
+}
+
+// ---- Analytics ----
+
+// EDIT: match your schema. Timestamp columns are assumed to be timestamptz.
+// Each source must return two columns: actor (user id) and ts.
+var sources = map[string]string{
+	"signups":     `SELECT id AS actor, created_at AS ts FROM users`,
+	"submissions": `SELECT student_id AS actor, created_at AS ts FROM submissions`,
+	"questions":   `SELECT student_id AS actor, created_at AS ts FROM questions`,
+}
+
+var (
+	total = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_events", Help: "Rows per window (today, 7d, all).",
+	}, []string{"metric", "window"})
+	users = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_unique_users", Help: "Distinct users per window.",
+	}, []string{"metric", "window"})
+	daily = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_daily", Help: "Rows per day, last 14 days.",
+	}, []string{"metric", "day"})
+	up = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_analytics_query_up", Help: "1 if the last query worked.",
+	}, []string{"metric"})
+)
+
+// StartAnalytics refreshes the metrics every 5 minutes until ctx is cancelled.
+func StartAnalytics(ctx context.Context, db *sql.DB) {
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			for name, src := range sources {
+				if err := refresh(ctx, db, name, src); err != nil {
+					log.Printf("analytics %s: %v", name, err)
+					up.WithLabelValues(name).Set(0)
+				} else {
+					up.WithLabelValues(name).Set(1)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+
+func refresh(ctx context.Context, db *sql.DB, name, src string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	// "today" and "7d" follow Sri Lanka calendar days.
+	const midnight = `(date_trunc('day', now() AT TIME ZONE 'Asia/Colombo') AT TIME ZONE 'Asia/Colombo')`
+	windows := map[string]string{
+		"today": "ts >= " + midnight,
+		"7d":    "ts >= " + midnight + " - interval '6 days'",
+		"all":   "true",
+	}
+	for w, cond := range windows {
+		var n, u float64
+		q := "SELECT count(*), count(DISTINCT actor) FROM (" + src + ") s WHERE " + cond
+		if err := db.QueryRowContext(ctx, q).Scan(&n, &u); err != nil {
+			return err
+		}
+		total.WithLabelValues(name, w).Set(n)
+		users.WithLabelValues(name, w).Set(u)
+	}
+
+	q := `SELECT to_char(d, 'MM-DD'), count(s.ts)
+	FROM generate_series((now() AT TIME ZONE 'Asia/Colombo')::date - 13,
+	                     (now() AT TIME ZONE 'Asia/Colombo')::date, interval '1 day') d
+	LEFT JOIN (` + src + `) s ON (s.ts AT TIME ZONE 'Asia/Colombo')::date = d::date
+	GROUP BY d ORDER BY d`
+	rows, err := db.QueryContext(ctx, q)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	daily.DeletePartialMatch(prometheus.Labels{"metric": name})
+	for rows.Next() {
+		var day string
+		var n float64
+		if err := rows.Scan(&day, &n); err != nil {
+			return err
+		}
+		daily.WithLabelValues(name, day).Set(n)
+	}
+	return rows.Err()
 }

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "LearnSteer Platform REST API",
-    "description": "Official Backend API for the **Sasnaka Sansada LearnSteer Platform** \u2014 an educational self-learning, diagnostic examination, and syllabus streaming platform for Sri Lankan A/L students.\n\n**Data Architecture (Azure):**\n- **Lessons, Subjects, Units, Notes, Resources & Quizzes:** Read-only from the Strapi CMS PostgreSQL database (`CMS_DATABASE_URL`).\n- **Users, Auth, Progress, Submissions, Q&A & Leaderboards:** Read/Write on the Common Student PostgreSQL database (`DATABASE_URL`).\n",
+    "description": "Official Backend API for the **Sasnaka Sansada LearnSteer Platform** — an educational self-learning, diagnostic examination, and syllabus streaming platform for Sri Lankan A/L students.\n\n**Data Architecture (Azure):**\n- **Lessons, Subjects, Units, Notes, Resources & Quizzes:** Read-only from the Strapi CMS PostgreSQL database (`CMS_DATABASE_URL`).\n- **Users, Auth, Progress, Submissions, Q&A & Leaderboards:** Read/Write on the Common Student PostgreSQL database (`DATABASE_URL`).\n",
     "version": "1.1.0",
     "contact": {
       "name": "Sasnaka Sansada Tech Team",
@@ -89,6 +89,82 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/wakeup": {
+      "get": {
+        "tags": [
+          "Health & System"
+        ],
+        "summary": "DB Serverless Pre-Warm",
+        "responses": {
+          "200": {
+            "description": "Pre-warm successful",
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "Server warmed up successfully"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public/config": {
+      "get": {
+        "tags": [
+          "Public Config"
+        ],
+        "summary": "Get Dynamic Landing Page Configuration",
+        "responses": {
+          "200": {
+            "description": "Landing page branding, headlines, and metrics",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": {
+                    "platform_name": "LearnSteer by Sasnaka Sansada",
+                    "tagline": "Free A/L Students Sri Lanka - Learn Smarter. Score Higher.",
+                    "badge": "Official Platform For Sri Lankan Students",
+                    "stats": {
+                      "students_enrolled": "+50,000",
+                      "video_lessons": "+1,200",
+                      "past_papers": "+500"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public/about": {
+      "get": {
+        "tags": [
+          "Public Config"
+        ],
+        "summary": "Get Dynamic About Page Content",
+        "responses": {
+          "200": {
+            "description": "About page mission, vision, story, and core pillars"
+          }
+        }
+      }
+    },
+    "/public/contact": {
+      "get": {
+        "tags": [
+          "Public Config"
+        ],
+        "summary": "Get Dynamic Contact & Support Information",
+        "responses": {
+          "200": {
+            "description": "Support phone, hotline, email, and office address"
           }
         }
       }
@@ -592,84 +668,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    }
-  }
-}
-    "/wakeup": {
-      "get": {
-        "tags": [
-          "Health & System"
-        ],
-        "summary": "DB Serverless Pre-Warm",
-        "responses": {
-          "200": {
-            "description": "Pre-warm successful",
-            "content": {
-              "application/json": {
-                "example": {
-                  "message": "Server warmed up successfully"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/public/config": {
-      "get": {
-        "tags": [
-          "Public Config"
-        ],
-        "summary": "Get Dynamic Landing Page Configuration",
-        "responses": {
-          "200": {
-            "description": "Landing page branding, headlines, and metrics",
-            "content": {
-              "application/json": {
-                "example": {
-                  "success": true,
-                  "data": {
-                    "platform_name": "LearnSteer by Sasnaka Sansada",
-                    "tagline": "Free A/L Students Sri Lanka - Learn Smarter. Score Higher.",
-                    "badge": "Official Platform For Sri Lankan Students",
-                    "stats": {
-                      "students_enrolled": "+50,000",
-                      "video_lessons": "+1,200",
-                      "past_papers": "+500"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/public/about": {
-      "get": {
-        "tags": [
-          "Public Config"
-        ],
-        "summary": "Get Dynamic About Page Content",
-        "responses": {
-          "200": {
-            "description": "About page mission, vision, story, and core pillars"
-          }
-        }
-      }
-    },
-    "/public/contact": {
-      "get": {
-        "tags": [
-          "Public Config"
-        ],
-        "summary": "Get Dynamic Contact & Support Information",
-        "responses": {
-          "200": {
-            "description": "Support phone, hotline, email, and office address"
           }
         }
       }
