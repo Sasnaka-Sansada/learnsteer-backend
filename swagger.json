@@ -93,6 +93,126 @@
         }
       }
     },
+    "/metrics/public": {
+      "get": {
+        "tags": [
+          "Public Config"
+        ],
+        "summary": "Get Public Signup Count for Landing Page",
+        "responses": {
+          "200": {
+            "description": "Total number of signed-up students",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": {
+                    "step": "signed_up",
+                    "label": "Account Created",
+                    "count": 50000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/banners": {
+      "get": {
+        "tags": [
+          "Public Config"
+        ],
+        "summary": "Get Public Landing Page Banners",
+        "responses": {
+          "200": {
+            "description": "Up to 5 configurable landing page banners",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": [
+                    {
+                      "id": 1,
+                      "sort_order": 0,
+                      "image_url": "https://example.com/banner1.png",
+                      "link_url": "https://learnsteer.lk",
+                      "alt_text": "LearnSteer Banner 1"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/telemetry/feature-event": {
+      "post": {
+        "tags": [
+          "Progress & Analytics"
+        ],
+        "summary": "Record Feature Demand Telemetry Event",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "feature_key",
+                  "event_type"
+                ],
+                "properties": {
+                  "feature_key": {
+                    "type": "string",
+                    "description": "Feature key identifier (1-64 chars)"
+                  },
+                  "feature_title": {
+                    "type": "string",
+                    "description": "Human-readable feature title"
+                  },
+                  "event_type": {
+                    "type": "string",
+                    "enum": ["view", "vote"],
+                    "description": "Event type: view or vote"
+                  },
+                  "route": {
+                    "type": "string",
+                    "description": "Route where the event occurred"
+                  },
+                  "user_id": {
+                    "type": "integer",
+                    "format": "int32",
+                    "description": "User ID who triggered the event"
+                  },
+                  "stream": {
+                    "type": "string",
+                    "description": "Student's A/L stream"
+                  },
+                  "medium": {
+                    "type": "string",
+                    "description": "Student's study medium"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Feature event recorded successfully",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/wakeup": {
       "get": {
         "tags": [
