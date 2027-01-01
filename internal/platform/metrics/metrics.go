@@ -37,6 +37,20 @@ var (
 		Name: "learnsteer_http_requests_in_flight",
 		Help: "HTTP requests currently being served.",
 	})
+
+	// Analytics metrics
+	analyticsTotal = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_events", Help: "Rows per window (today, 7d, all).",
+	}, []string{"metric", "window"})
+	analyticsUsers = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_unique_users", Help: "Distinct users per window.",
+	}, []string{"metric", "window"})
+	analyticsDaily = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_daily", Help: "Rows per day, last 14 days.",
+	}, []string{"metric", "day"})
+	analyticsUp = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_analytics_query_up", Help: "1 if the last query worked.",
+	}, []string{"metric"})
 )
 
 // Middleware records every request. Add it before any route is registered.
@@ -52,13 +66,12 @@ func Middleware() gin.HandlerFunc {
 		finished := false
 		defer func() {
 			inFlight.Dec()
-			// The route pattern, not the raw URL, keeps label values bounded.
 			route := c.FullPath()
 			if route == "" {
 				route = "unmatched"
 			}
 			status := c.Writer.Status()
-			if !finished { // a handler panicked; gin.Recovery will send 500
+			if !finished {
 				status = http.StatusInternalServerError
 			}
 			method := c.Request.Method
@@ -84,8 +97,6 @@ func RegisterDB(db *sql.DB, name string) {
 // Handler serves the metrics to callers that send "Authorization: Bearer <token>".
 // With an empty token the endpoint is disabled.
 func Handler(token string) gin.HandlerFunc {
-	// Compression is left to the app's gzip middleware; doing it here as well
-	// would compress the response twice and break the scrape.
 	h := promhttp.HandlerFor(prometheus.DefaultGatherer, promhttp.HandlerOpts{DisableCompression: true})
 	want := []byte("Bearer " + token)
 	return func(c *gin.Context) {
@@ -101,32 +112,14 @@ func Handler(token string) gin.HandlerFunc {
 	}
 }
 
-// ---- Analytics ----
-
-// EDIT: match your schema. Timestamp columns are assumed to be timestamptz.
-// Each source must return two columns: actor (user id) and ts.
+// Sources for analytics metrics
 var sources = map[string]string{
 	"signups":     `SELECT id AS actor, created_at AS ts FROM users`,
-	"submissions": `SELECT student_id AS actor, created_at AS ts FROM submissions`,
-	"questions":   `SELECT student_id AS actor, created_at AS ts FROM questions`,
+	"submissions": `SELECT user_id AS actor, created_at AS ts FROM submissions`,
+	"questions":   `SELECT user_id AS actor, created_at AS ts FROM questions`,
 }
 
-var (
-	total = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "learnsteer_events", Help: "Rows per window (today, 7d, all).",
-	}, []string{"metric", "window"})
-	users = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "learnsteer_unique_users", Help: "Distinct users per window.",
-	}, []string{"metric", "window"})
-	daily = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "learnsteer_daily", Help: "Rows per day, last 14 days.",
-	}, []string{"metric", "day"})
-	up = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "learnsteer_analytics_query_up", Help: "1 if the last query worked.",
-	}, []string{"metric"})
-)
-
-// StartAnalytics refreshes the metrics every 5 minutes until ctx is cancelled.
+// StartAnalytics refreshes metrics in the background.
 func StartAnalytics(ctx context.Context, db *sql.DB) {
 	go func() {
 		t := time.NewTicker(5 * time.Minute)
@@ -134,10 +127,10 @@ func StartAnalytics(ctx context.Context, db *sql.DB) {
 		for {
 			for name, src := range sources {
 				if err := refresh(ctx, db, name, src); err != nil {
-					log.Printf("analytics %s: %v", name, err)
-					up.WithLabelValues(name).Set(0)
+					log.Printf("⚠️ Analytics metric refresh failed for %s: %v", name, err)
+					analyticsUp.WithLabelValues(name).Set(0)
 				} else {
-					up.WithLabelValues(name).Set(1)
+					analyticsUp.WithLabelValues(name).Set(1)
 				}
 			}
 			select {
@@ -150,24 +143,24 @@ func StartAnalytics(ctx context.Context, db *sql.DB) {
 }
 
 func refresh(ctx context.Context, db *sql.DB, name, src string) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	// "today" and "7d" follow Sri Lanka calendar days.
 	const midnight = `(date_trunc('day', now() AT TIME ZONE 'Asia/Colombo') AT TIME ZONE 'Asia/Colombo')`
 	windows := map[string]string{
 		"today": "ts >= " + midnight,
 		"7d":    "ts >= " + midnight + " - interval '6 days'",
 		"all":   "true",
 	}
+
 	for w, cond := range windows {
 		var n, u float64
 		q := "SELECT count(*), count(DISTINCT actor) FROM (" + src + ") s WHERE " + cond
 		if err := db.QueryRowContext(ctx, q).Scan(&n, &u); err != nil {
 			return err
 		}
-		total.WithLabelValues(name, w).Set(n)
-		users.WithLabelValues(name, w).Set(u)
+		analyticsTotal.WithLabelValues(name, w).Set(n)
+		analyticsUsers.WithLabelValues(name, w).Set(u)
 	}
 
 	q := `SELECT to_char(d, 'MM-DD'), count(s.ts)
@@ -180,14 +173,15 @@ func refresh(ctx context.Context, db *sql.DB, name, src string) error {
 		return err
 	}
 	defer rows.Close()
-	daily.DeletePartialMatch(prometheus.Labels{"metric": name})
+
+	analyticsDaily.DeletePartialMatch(prometheus.Labels{"metric": name})
 	for rows.Next() {
 		var day string
 		var n float64
 		if err := rows.Scan(&day, &n); err != nil {
 			return err
 		}
-		daily.WithLabelValues(name, day).Set(n)
+		analyticsDaily.WithLabelValues(name, day).Set(n)
 	}
 	return rows.Err()
 }
