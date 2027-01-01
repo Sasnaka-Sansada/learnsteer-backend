@@ -213,6 +213,391 @@
         }
       }
     },
+    "/admin/banners": {
+      "get": {
+        "tags": [
+          "B2B SSO Tickets"
+        ],
+        "summary": "Get Admin Landing Page Banners",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 5 configurable landing page banners",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": [
+                    {
+                      "id": 1,
+                      "sort_order": 0,
+                      "image_url": "https://example.com/banner1.png",
+                      "link_url": "https://learnsteer.lk",
+                      "alt_text": "LearnSteer Banner 1"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "B2B SSO Tickets"
+        ],
+        "summary": "Update Admin Landing Page Banners",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "banners"
+                ],
+                "properties": {
+                  "banners": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "image_url",
+                        "link_url",
+                        "alt_text"
+                      ],
+                      "properties": {
+                        "image_url": {
+                          "type": "string",
+                          "description": "Banner image URL"
+                        },
+                        "link_url": {
+                          "type": "string",
+                          "description": "Banner link URL"
+                        },
+                        "alt_text": {
+                          "type": "string",
+                          "description": "Banner alt text"
+                        }
+                      }
+                    },
+                    "description": "Up to 5 banners maximum"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Banners updated successfully",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users": {
+      "get": {
+        "tags": [
+          "B2B SSO Tickets"
+        ],
+        "summary": "List Admin Users",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Search term for first_name, last_name, email, student_id, district, or stream",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of users to return (1-200)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Offset for pagination",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of recently signed-up students with progress summary",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": [
+                    {
+                      "id": 1,
+                      "student_id": "LS-9f4a12bc",
+                      "nickname": "BraveLion42",
+                      "first_name": "Kasun",
+                      "last_name": "Perera",
+                      "email": "student@example.com",
+                      "stream": "Bio Science",
+                      "medium": "Sinhala",
+                      "day_streak": 12,
+                      "xp": 1500,
+                      "island_rank": 5,
+                      "created_at": "2026-11-28T01:30:00+05:30"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users/{id}": {
+      "get": {
+        "tags": [
+          "B2B SSO Tickets"
+        ],
+        "summary": "Get Admin User Detail by ID",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "description": "User ID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User profile with progress details",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": {
+                    "profile": {
+                      "id": 1,
+                      "student_id": "LS-9f4a12bc",
+                      "nickname": "BraveLion42",
+                      "first_name": "Kasun",
+                      "last_name": "Perera",
+                      "email": "student@example.com",
+                      "stream": "Bio Science",
+                      "medium": "Sinhala",
+                      "al_year": "2026",
+                      "al_attempt": "1",
+                      "district": "Colombo",
+                      "school": "Ananda College",
+                      "city": "Colombo 10",
+                      "picture": "",
+                      "picture_status": "approved",
+                      "day_streak": 12,
+                      "xp": 1500,
+                      "island_rank": 5,
+                      "created_at": "2026-11-28T01:30:00+05:30",
+                      "last_active_at": "2026-11-28T01:30:00+05:30"
+                    },
+                    "progress": {
+                      "total_submissions": 25,
+                      "avg_score": 75.5,
+                      "completed_lessons": 42,
+                      "day_streak": 12,
+                      "xp": 1500,
+                      "island_rank": 5,
+                      "recent_submissions": [
+                        {
+                          "id": 1,
+                          "quiz_id": 1,
+                          "score": 85,
+                          "created_at": "2026-11-28T01:30:00+05:30"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/invite-codes": {
+      "get": {
+        "tags": [
+          "B2B SSO Tickets"
+        ],
+        "summary": "List Admin Invite Codes",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of invite codes (last 100 created)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": [
+                    {
+                      "id": 1,
+                      "code": "LS-ADM-ABCD-1234",
+                      "role": "admin",
+                      "status": "active",
+                      "created_by": "super_admin",
+                      "created_at": "2026-11-28T01:30:00+05:30",
+                      "expires_at": "2026-12-28T01:30:00+05:30"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "B2B SSO Tickets"
+        ],
+        "summary": "Create Admin Invite Code",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role",
+                  "note"
+                ],
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "description": "Admin role (super_admin, admin, developer, data_analyst, academic_team)",
+                    "enum": ["super_admin", "admin", "developer", "data_analyst", "academic_team"]
+                  },
+                  "note": {
+                    "type": "string",
+                    "description": "Optional note for the invite code"
+                  },
+                  "expires_in_hours": {
+                    "type": "integer",
+                    "description": "Hours until expiry (1-168, default 24)",
+                    "minimum": 1,
+                    "maximum": 168,
+                    "default": 24
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Invite code created successfully",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "data": {
+                    "id": 2,
+                    "code": "LS-ADM-EFGH-5678",
+                    "role": "developer",
+                    "status": "active",
+                    "created_by": "super_admin",
+                    "created_at": "2026-11-28T01:30:00+05:30",
+                    "expires_at": "2026-12-28T01:30:00+05:30"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "B2B SSO Tickets"
+        ],
+        "summary": "Revoke Admin Invite Code",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "description": "Invite code ID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Invite code revoked successfully",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Invite code revoked"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
     "/wakeup": {
       "get": {
         "tags": [
