@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/lesson"
 	authmw "github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/middleware"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/database"
+	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/metrics"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/platform/middleware" // Added Middleware
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/progress"
 	"github.com/sasnaka-learnsteer/ss-quiz-platform-backend/internal/quiz"
@@ -127,6 +129,8 @@ func main() {
 
 	// 4. Setup Router
 	r := gin.Default()
+	// Metrics go first so every request is measured.
+	r.Use(metrics.Middleware())
 	r.Use(gzip.Gzip(gzip.DefaultCompression))
 
 	// Configure CORS (Important for React Frontend)
@@ -144,6 +148,17 @@ func main() {
 	config.AllowHeaders = []string{"Origin", "Content-Length", "Content-Type", "Authorization"}
 	config.AllowMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	r.Use(cors.New(config))
+
+	// Prometheus scrape endpoint and database pool metrics
+	if sqlDB, err := db.DB(); err == nil {
+		metrics.RegisterDB(sqlDB, "main")
+	}
+	if cmsDB != nil {
+		if sqlDB, err := cmsDB.DB(); err == nil {
+			metrics.RegisterDB(sqlDB, "cms")
+		}
+	}
+	r.GET(metrics.Path, metrics.Handler(strings.TrimSpace(os.Getenv("METRICS_TOKEN"))))
 
 	// Register Auth routes at both /api and /api/v1 for frontend compatibility
 	apiGroup := r.Group("/api")
@@ -174,16 +189,37 @@ func main() {
 		})
 
 		// 2. Pre-Warm / Wakeup Endpoint (Public)
-        // Triggers the DB to wake up from scale-to-zero
-        v1.GET("/wakeup", quizHandler.WakeUp)
+		// Triggers the DB to wake up from scale-to-zero
+		v1.GET("/wakeup", quizHandler.WakeUp)
 
 		// 3. Auth Routes (Register, Login, Google Auth)
 		authHandler.RegisterRoutes(v1)
 
 		// 4. Interactive Swagger UI & OpenAPI Specification
-		v1.GET("/swagger.json", func(c *gin.Context) {
-			c.File("swagger.json")
-		})
+		swaggerFile := func(filename string) gin.HandlerFunc {
+			return func(c *gin.Context) {
+				candidates := []string{
+					filename,
+					filepath.Join("..", "..", filename),
+				}
+
+				for _, filePath := range candidates {
+					if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
+						c.File(filePath)
+						return
+					}
+				}
+
+				c.JSON(http.StatusNotFound, gin.H{
+					"success": false,
+					"message": "Swagger documentation file not found",
+					"file":    filename,
+				})
+			}
+		}
+
+		v1.GET("/swagger.json", swaggerFile("swagger.json"))
+		v1.GET("/swagger.yaml", swaggerFile("swagger.yaml"))
 		v1.GET("/docs", func(c *gin.Context) {
 			html := `<!DOCTYPE html>
 <html lang="en">
@@ -225,9 +261,9 @@ func main() {
 					"description":   "The all-in-one free self-learning portal for Sri Lankan A/L students - videos, past papers, revision notes & mock exams.",
 					"badge":         "Official Platform For Sri Lankan Students",
 					"stats": gin.H{
-						"students_enrolled": "+50,000",
-						"video_lessons":     "+1,200",
-						"past_papers":       "+500",
+						"students_enrolled":    "+50,000",
+						"video_lessons":        "+1,200",
+						"past_papers":          "+500",
 						"island_rank_coverage": "99.8%",
 					},
 				},
@@ -238,10 +274,10 @@ func main() {
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"data": gin.H{
-					"title": "About Sasnaka Sansada LearnSteer",
+					"title":   "About Sasnaka Sansada LearnSteer",
 					"mission": "Empowering every Sri Lankan Advanced Level student with world-class, free educational resources.",
-					"vision": "Bridging the educational inequality gap across all 25 districts through technology and peer mentorship.",
-					"story": "Sasnaka Sansada is a non-profit youth organization committed to uplifting educational standards across Sri Lanka.",
+					"vision":  "Bridging the educational inequality gap across all 25 districts through technology and peer mentorship.",
+					"story":   "Sasnaka Sansada is a non-profit youth organization committed to uplifting educational standards across Sri Lanka.",
 					"pillars": []string{"High Quality Video Lessons", "Structured Revision Notes", "Island-wide Mock Exams", "Real-Time Ranking & Z-Score Diagnostics"},
 				},
 			})
@@ -251,11 +287,11 @@ func main() {
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"data": gin.H{
-					"email": "support@learnsteer.lk",
-					"phone": "+94 11 234 5678",
-					"hotline": "+94 77 123 4567",
+					"email":          "support@learnsteer.lk",
+					"phone":          "+94 11 234 5678",
+					"hotline":        "+94 77 123 4567",
 					"office_address": "Sasnaka Sansada Headquarters, Colombo, Sri Lanka",
-					"working_hours": "Monday - Saturday: 8:30 AM - 5:30 PM",
+					"working_hours":  "Monday - Saturday: 8:30 AM - 5:30 PM",
 				},
 			})
 		})

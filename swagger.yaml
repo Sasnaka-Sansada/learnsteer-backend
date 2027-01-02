@@ -107,6 +107,326 @@ paths:
         '200':
           description: Support phone, hotline, email, and office address
 
+  /metrics/public:
+    get:
+      tags: [Public Config]
+      summary: Get Public Signup Count for Landing Page
+      responses:
+        '200':
+          description: Total number of signed-up students
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  step: signed_up
+                  label: Account Created
+                  count: 50000
+
+  /banners:
+    get:
+      tags: [Public Config]
+      summary: Get Public Landing Page Banners
+      responses:
+        '200':
+          description: Up to 5 configurable landing page banners
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  - id: 1
+                    sort_order: 0
+                    image_url: https://example.com/banner1.png
+                    link_url: https://learnsteer.lk
+                    alt_text: LearnSteer Banner 1
+
+  /telemetry/feature-event:
+    post:
+      tags: [Progress & Analytics]
+      summary: Record Feature Demand Telemetry Event
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [feature_key, event_type]
+              properties:
+                feature_key:
+                  type: string
+                  description: Feature key identifier (1-64 chars)
+                feature_title:
+                  type: string
+                  description: Human-readable feature title
+                event_type:
+                  type: string
+                  enum: [view, vote]
+                  description: "Event type: view or vote"
+                route:
+                  type: string
+                  description: Route where the event occurred
+                user_id:
+                  type: integer
+                  format: int32
+                  description: User ID who triggered the event
+                stream:
+                  type: string
+                  description: Student's A/L stream
+                medium:
+                  type: string
+                  description: Student's study medium
+      responses:
+        '201':
+          description: Feature event recorded successfully
+          content:
+            application/json:
+              example:
+                success: true
+
+  /admin/banners:
+    get:
+      tags: [B2B SSO Tickets]
+      summary: Get Admin Landing Page Banners
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Up to 5 configurable landing page banners
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  - id: 1
+                    sort_order: 0
+                    image_url: https://example.com/banner1.png
+                    link_url: https://learnsteer.lk
+                    alt_text: LearnSteer Banner 1
+    put:
+      tags: [B2B SSO Tickets]
+      summary: Update Admin Landing Page Banners
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [banners]
+              properties:
+                banners:
+                  type: array
+                  items:
+                    type: object
+                    required: [image_url, link_url, alt_text]
+                    properties:
+                      image_url:
+                        type: string
+                        description: Banner image URL
+                      link_url:
+                        type: string
+                        description: Banner link URL
+                      alt_text:
+                        type: string
+                        description: Banner alt text
+      responses:
+        '200':
+          description: Banners updated successfully
+          content:
+            application/json:
+              example:
+                success: true
+                data: []
+
+  /admin/users:
+    get:
+      tags: [B2B SSO Tickets]
+      summary: List Admin Users
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: search
+          in: query
+          description: Search term for first_name, last_name, email, student_id, district, or stream
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Maximum number of users to return (1-200)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          description: Offset for pagination
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100000
+            default: 0
+      responses:
+        '200':
+          description: List of recently signed-up students with progress summary
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  - id: 1
+                    student_id: LS-9f4a12bc
+                    nickname: BraveLion42
+                    first_name: Kasun
+                    last_name: Perera
+                    email: student@example.com
+                    stream: Bio Science
+                    medium: Sinhala
+                    day_streak: 12
+                    xp: 1500
+                    island_rank: 5
+                    created_at: "2026-11-28T01:30:00+05:30"
+
+  /admin/users/{id}:
+    get:
+      tags: [B2B SSO Tickets]
+      summary: Get Admin User Detail by ID
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            description: User ID
+      responses:
+        '200':
+          description: User profile with progress details
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  profile:
+                    id: 1
+                    student_id: LS-9f4a12bc
+                    nickname: BraveLion42
+                    first_name: Kasun
+                    last_name: Perera
+                    email: student@example.com
+                    stream: Bio Science
+                    medium: Sinhala
+                    al_year: 2026
+                    al_attempt: 1
+                    district: Colombo
+                    school: Ananda College
+                    city: Colombo 10
+                    picture: ""
+                    picture_status: approved
+                    day_streak: 12
+                    xp: 1500
+                    island_rank: 5
+                    created_at: "2026-11-28T01:30:00+05:30"
+                    last_active_at: "2026-11-28T01:30:00+05:30"
+                  progress:
+                    total_submissions: 25
+                    avg_score: 75.5
+                    completed_lessons: 42
+                    day_streak: 12
+                    xp: 1500
+                    island_rank: 5
+                    recent_submissions:
+                      - id: 1
+                        quiz_id: 1
+                        score: 85
+                        created_at: "2026-11-28T01:30:00+05:30"
+
+  /admin/invite-codes:
+    get:
+      tags: [B2B SSO Tickets]
+      summary: List Admin Invite Codes
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: List of invite codes (last 100 created)
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  - id: 1
+                    code: LS-ADM-ABCD-1234
+                    role: admin
+                    status: active
+                    created_by: super_admin
+                    created_at: "2026-11-28T01:30:00+05:30"
+                    expires_at: "2026-12-28T01:30:00+05:30"
+    post:
+      tags: [B2B SSO Tickets]
+      summary: Create Admin Invite Code
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, note]
+              properties:
+                role:
+                  type: string
+                  description: Admin role (super_admin, admin, developer, data_analyst, academic_team)
+                  enum: [super_admin, admin, developer, data_analyst, academic_team]
+                note:
+                  type: string
+                  description: Optional note for the invite code
+                expires_in_hours:
+                  type: integer
+                  description: Hours until expiry (1-168, default 24)
+                  minimum: 1
+                  maximum: 168
+                  default: 24
+      responses:
+        '201':
+          description: Invite code created successfully
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  id: 2
+                  code: LS-ADM-EFGH-5678
+                  role: developer
+                  status: active
+                  created_by: super_admin
+                  created_at: "2026-11-28T01:30:00+05:30"
+                  expires_at: "2026-12-28T01:30:00+05:30"
+    delete:
+      tags: [B2B SSO Tickets]
+      summary: Revoke Admin Invite Code
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            description: Invite code ID
+      responses:
+        '200':
+          description: Invite code revoked successfully
+          content:
+            application/json:
+              example:
+                success: true
+                message: Invite code revoked
+
   /auth/create-student:
     post:
       tags: [Authentication & SSO]
@@ -140,7 +460,7 @@ paths:
     put:
       tags: [Authentication & SSO]
       summary: Update Student Profile (Profile Enrichment)
-      description: Update secondary demographics (school, district, phone, etc.) once the student is active. Protected by JWT.
+      description: Update secondary demographics once student is registered. Requires JWT Bearer token.
       security:
         - BearerAuth: []
       requestBody:
@@ -169,7 +489,7 @@ paths:
     post:
       tags: [Authentication & SSO]
       summary: Student / Admin Login
-      description: Authenticates a student or admin using their Nickname, Email, or NIC along with their password.
+      description: Authenticates student or admin using Nickname, Email, or NIC with password.
       requestBody:
         required: true
         content:
@@ -204,7 +524,8 @@ paths:
     post:
       tags: [Authentication & SSO]
       summary: Student / Admin Logout
-      description: Invalidates the caller's current Bearer JWT token and records logout metadata in the `user_sessions` table. Accepts an empty body (`Content-Length: 0`).
+      description: |
+        Invalidates the caller's current Bearer JWT token and records logout metadata in the user_sessions table. Accepts an empty body (Content-Length: 0).
       security:
         - BearerAuth: []
       responses:
@@ -556,15 +877,21 @@ paths:
               type: object
               required: [quiz_id, answers]
               properties:
-                quiz_id: { type: integer, example: 1 }
+                quiz_id:
+                  type: integer
+                  example: 1
                 answers:
                   type: array
                   items:
                     type: object
                     required: [question_id]
                     properties:
-                      question_id: { type: integer, example: 10 }
-                      selected_option: { type: string, example: "b" }
+                      question_id:
+                        type: integer
+                        example: 10
+                      selected_option:
+                        type: string
+                        example: "b"
       responses:
         '201':
           description: Quiz graded successfully with final score and timing logs
@@ -593,7 +920,9 @@ paths:
               type: object
               required: [nic]
               properties:
-                nic: { type: string, example: "200512345678" }
+                nic:
+                  type: string
+                  example: "200512345678"
       responses:
         '201':
           description: SSO ticket issued successfully
