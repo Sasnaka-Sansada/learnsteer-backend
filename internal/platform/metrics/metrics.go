@@ -48,6 +48,9 @@ var (
 	analyticsDaily = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "learnsteer_daily", Help: "Rows per day, last 14 days.",
 	}, []string{"metric", "day"})
+	analyticsDailyUsers = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "learnsteer_daily_users", Help: "Distinct users per day, last 14 days.",
+	}, []string{"metric", "day"})
 	analyticsUp = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "learnsteer_analytics_query_up", Help: "1 if the last query worked.",
 	}, []string{"metric"})
@@ -112,11 +115,16 @@ func Handler(token string) gin.HandlerFunc {
 	}
 }
 
-// Sources for analytics metrics
+// Sources for analytics metrics. Each query returns (actor, ts).
+// "active" and "lessons" are estimates: a lesson keeps only its last watch time.
 var sources = map[string]string{
 	"signups":     `SELECT id AS actor, created_at AS ts FROM users`,
 	"submissions": `SELECT user_id AS actor, created_at AS ts FROM submissions`,
-	"questions":   `SELECT user_id AS actor, created_at AS ts FROM questions`,
+	"questions":   `SELECT user_id AS actor, created_at AS ts FROM lesson_qa`,
+	"lessons":     `SELECT user_id AS actor, last_watched_at AS ts FROM user_lesson_progress`,
+	"active": `SELECT user_id AS actor, created_at AS ts FROM submissions
+		UNION ALL SELECT user_id, last_watched_at FROM user_lesson_progress
+		UNION ALL SELECT user_id, created_at FROM lesson_qa`,
 }
 
 // StartAnalytics refreshes metrics in the background.
@@ -163,7 +171,7 @@ func refresh(ctx context.Context, db *sql.DB, name, src string) error {
 		analyticsUsers.WithLabelValues(name, w).Set(u)
 	}
 
-	q := `SELECT to_char(d, 'MM-DD'), count(s.ts)
+	q := `SELECT to_char(d, 'YYYY-MM-DD'), count(s.ts), count(DISTINCT s.actor)
 	FROM generate_series((now() AT TIME ZONE 'Asia/Colombo')::date - 13,
 	                     (now() AT TIME ZONE 'Asia/Colombo')::date, interval '1 day') d
 	LEFT JOIN (` + src + `) s ON (s.ts AT TIME ZONE 'Asia/Colombo')::date = d::date
@@ -175,13 +183,15 @@ func refresh(ctx context.Context, db *sql.DB, name, src string) error {
 	defer rows.Close()
 
 	analyticsDaily.DeletePartialMatch(prometheus.Labels{"metric": name})
+	analyticsDailyUsers.DeletePartialMatch(prometheus.Labels{"metric": name})
 	for rows.Next() {
 		var day string
-		var n float64
-		if err := rows.Scan(&day, &n); err != nil {
+		var n, u float64
+		if err := rows.Scan(&day, &n, &u); err != nil {
 			return err
 		}
 		analyticsDaily.WithLabelValues(name, day).Set(n)
+		analyticsDailyUsers.WithLabelValues(name, day).Set(u)
 	}
 	return rows.Err()
 }
